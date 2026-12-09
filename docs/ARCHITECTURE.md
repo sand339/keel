@@ -76,11 +76,11 @@ Keel does not trust:
 - the launcher, mux renderer, policy translator, and protocol relays to make authorization decisions;
 - text displayed inside the ordinary terminal.
 
-An untrusted component can still contain important correctness logic. “Untrusted” means a bug or compromise in that component must not be sufficient to grant a protected action.
+An untrusted component can still hold logic that must be correct. "Untrusted" means a bug or compromise in that component must not be sufficient to grant a protected action.
 
 ## 4. Trusted crates
 
-Keel keeps the hand-written first-party trusted Rust surface small. CI holds each
+Keel keeps the hand-written trusted Rust code small. CI holds each
 trusted crate to a line ratchet: growing a crate past its number fails until the
 number is raised, with the reason in the commit. The trusted total, about 20,300
 lines, is held under a hard ceiling of 30,000: CI fails when the crates total
@@ -282,7 +282,7 @@ Current model authentication paths are:
 - Amazon Bedrock credentials obtained on the host, with requests signed using SigV4;
 - OpenRouter API key held by the host relay, charged at an operator-admitted price snapshot.
 
-Host Claude Code SSO import is not currently implemented.
+Keel does not import a Claude Code SSO login from the host.
 
 Each credential comes from the trusted process environment or, when the
 environment names none, from a credential source the operator stored in
@@ -323,8 +323,8 @@ decrypts, bounds, and authorizes the exact HTTP method, path, and body digest,
 reading only an origin-form request target (one that starts with `/`, not
 `//`, and has no fragment); only then may trusted code resolve the admitted
 name, reject forbidden address classes, open the upstream socket, and substitute a scoped credential. This
-keeps one user-visible request at one meaningful gate and prevents a generic
-CONNECT allowance from becoming a DNS or port-probing primitive.
+keeps one user-visible request at one meaningful gate and stops a generic
+CONNECT allowance from being used to probe DNS names or ports.
 
 The egress broker uses a two-stage V2 handshake. After it has received and
 bounded a complete request **and acquired the serialized adjudication slot**,
@@ -717,7 +717,7 @@ Planned:
 - exclusive custody of the staged boot images (a same-user process can race the copy);
 - a receipt from a crashed supervisor;
 - host V8 on Linux, ARM64 Linux on real hardware, and Linux and VM runs in CI;
-- a distributed evaluation and reinforcement-learning substrate;
+- a distributed system for evaluation and reinforcement-learning runs;
 - stronger packaging, release reproducibility, and evaluation evidence.
 
 See the [threat model](THREAT-MODEL.md) for the security consequences and the [roadmap](ROADMAP.md) for future work.

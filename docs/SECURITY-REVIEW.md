@@ -406,7 +406,7 @@ workload starts. Lockfiles can suggest registry hosts, but those suggestions do
 not become authority until the operator types `APPROVE`. Admitted registry
 traffic and ordinary feature-branch pushes avoid repeated prompts; exact PR and
 dangerous push gates remain.
-Lower-assurance host V8 additionally requires the operator to type the exact
+Lower-assurance host V8 also requires the operator to type the exact
 `HOST V8` confirmation into the directly owned trusted terminal. Persistent
 attach input cannot provide that confirmation. Missing or unknown input-source
 metadata is untrusted, and a direct source must also be the terminal's foreground

@@ -1,6 +1,6 @@
 # Contributing to Keel
 
-Thank you for helping improve Keel. Because Keel is a security-boundary project, a locally correct change can still be architecturally unsafe. Contributions should preserve the distinction between untrusted execution and trusted authorization.
+Keel is a security boundary, so a change that is correct in its own crate can still let untrusted code grant itself authority. Keep untrusted execution and trusted authorization in separate crates.
 
 Start with the [architecture](docs/ARCHITECTURE.md), [threat model](docs/THREAT-MODEL.md), and [usage guide](docs/USAGE.md).
 
@@ -47,7 +47,7 @@ See [Using Keel](docs/USAGE.md) for provider credentials and runtime details. Ne
 
 ## Repository boundary
 
-The source tree deliberately separates trusted and untrusted crates:
+The source tree separates trusted and untrusted crates:
 
 ~~~text
 crates/
@@ -68,7 +68,7 @@ crates/
     keel-render
 ~~~
 
-“Untrusted” does not mean low quality. It means the component must not be able to grant itself a protected effect if it is buggy or compromised.
+"Untrusted" does not mean low quality. It means the component must not be able to grant itself a protected effect if it is buggy or compromised.
 
 ## Security architecture rules
 
@@ -80,27 +80,27 @@ Contributions must preserve these rules:
 4. **The live authorization path does not call a model.** Model-assisted policy translation remains outside the trusted computing base.
 5. **Credentials remain host-owned.** Workloads receive handles or sentinels; trusted code binds secret use to the authorized destination and operation.
 6. **Normal terminal output is not trusted input.** Approval authority remains behind secure attention and an action-bound, single-use decision.
-7. **A live provenance floor rises only through an explicit operator lift.** Compaction and relay behavior must not silently reset influence. A new or continued broker currently starts fail closed at rank 0 and must never import authority from unsigned continuation state.
+7. **A live provenance floor rises only through an explicit operator lift.** Context compaction and relays must not reset the floor without a recorded lift. A new or continued broker starts fail closed at rank 0 and must never import authority from unsigned continuation state.
 8. **No silent isolation downgrade.** Failure to start a microVM cannot fall back to the host sandbox.
 9. **Fail closed on ambiguity and partial state.** Unknown actions, fields, versions, outcomes, and missing enforcement state must not create authority.
 10. **Security-relevant decisions are auditable.** New protected effects need structured events and verification coverage.
 
-Explain any proposed exception in the pull request and update the architecture and threat model. An exception that changes the security thesis should be discussed before implementation.
+Explain any proposed exception in the pull request and update the architecture and threat model. Open an issue before implementing an exception that changes what Keel claims to guarantee.
 
 ## Trusted computing base budget
 
-CI holds each of the six trusted crates to a per-crate line ratchet in [`ci/check_invariants.py`](ci/check_invariants.py) (invariant I1), together with dependency-direction and allowlist checks. A change that grows a trusted crate past its ratchet fails CI until the number is raised in the same change. The trusted total, about 20,300 lines, is held under a hard ceiling of 30,000 lines: CI fails when the crates total more, or when the ratchets sum to more. Moving the ceiling takes a recorded decision.
+CI holds each of the six trusted crates to a line budget in [`ci/check_invariants.py`](ci/check_invariants.py) (invariant I1), together with dependency-direction and allowlist checks. A change that grows a trusted crate past its budget fails CI unless the same change raises the budget. The trusted total, about 20,300 lines, is held under a hard ceiling of 30,000 lines: CI fails when the crates total more, or when the budgets sum to more. Moving the ceiling takes a recorded decision.
 
 When changing trusted code:
 
-- keep the change as small and explicit as possible;
+- keep the change small;
 - avoid moving convenience or protocol code into the trusted boundary;
 - prefer closed enums and bounded inputs over extensible strings;
 - document new authority and failure states;
 - add negative tests for bypass, replay, malformed input, and partial failure;
-- when you raise a ratchet, say in the commit message what the new trusted lines buy.
+- when you raise a budget, say in the commit message what the new trusted lines do.
 
-The ratchet is a reviewability constraint, not a security proof.
+The line budget keeps the trusted code small enough to review. It does not prove the code secure.
 
 ## Coding expectations
 
@@ -113,7 +113,7 @@ The ratchet is a reviewability constraint, not a security proof.
 - Keep unrelated refactors out of security-sensitive pull requests.
 - Add comments for invariants and non-obvious security reasoning, not for syntax.
 
-Use cargo fmt for formatting and address relevant Clippy warnings.
+Format with cargo fmt and fix Clippy warnings that apply to your change.
 
 ## Tests
 
@@ -134,13 +134,13 @@ Add focused tests appropriate to the change:
   terminal replies, approval overlays, modes, and resizing;
 - both V8 profiles when behavior should be portable.
 
-Tests that require live providers must be opt-in, must not expose credentials, and should record enough environment information to interpret the result.
+A test that calls a live provider must be opt-in and must not expose credentials. Record the provider, region, and model so a reader can interpret the result.
 
 ## Documentation
 
 Update documentation in the same pull request when behavior changes:
 
-- README.md for the public product surface or quick start;
+- README.md for what Keel does and the quick start;
 - docs/USAGE.md for operator-visible commands and troubleshooting;
 - docs/ARCHITECTURE.md for components, trust boundaries, and implemented behavior;
 - docs/THREAT-MODEL.md for assumptions, guarantees, attacks, and residual risk;
@@ -177,7 +177,7 @@ Reviewers will prioritize:
 7. compatibility and operator clarity;
 8. code quality and performance.
 
-Security-critical changes may require additional review even when the test suite passes.
+A change to trusted code may need another reviewer even when the test suite passes.
 
 ## License
 
