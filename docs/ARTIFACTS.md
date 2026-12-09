@@ -28,7 +28,7 @@ guest architecture; it defaults to the build host's.
 ## Digest-pinned build images
 
 The guest image is assembled in Docker containers pinned by image digest.
-Docker is a build tool here, not the runtime isolation boundary.
+Docker only builds the image. It is not the isolation boundary at run time.
 
 | Image | Pinned in |
 |---|---|
@@ -72,9 +72,9 @@ Limits:
 - **The guest bridge.** `keel-mcp-guest` is compiled from this checkout in the
   pinned Rust image and reused while its sources are unchanged. Byte-identical
   output across different machines is expected but not yet verified.
-- **Updates are deliberate.** Chromium and every other guest package stay at
-  their locked versions until the lock is refreshed, so security fixes no
-  longer arrive with each setup.
+- **Updates are manual.** Chromium and every other guest package stay at
+  their locked versions until the lock is refreshed, so a setup no longer picks up
+  security fixes on its own.
 - **Alpine prunes old versions.** The CDN keeps only the current version in a
   branch. A cached file keeps working; a fresh checkout whose lock names a
   pruned version fails to download, and the fix is to refresh the lock.
@@ -100,4 +100,4 @@ file (Chromium's version especially), then follow the steps below from step 3.
 4. Record the change in the [decision log](DECISIONS.md) when it changes a security property.
 
 Alpine removes superseded packages from its CDN, so an old kernel pin
-eventually fails to download with 404. That is the signal to update it.
+eventually fails to download with 404. When that happens, update the pin.

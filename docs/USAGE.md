@@ -1,6 +1,6 @@
 # Using Keel
 
-This guide covers the supported local workflow: install Keel, configure one model provider, start a session, respond to trusted approval prompts, and inspect the resulting evidence.
+This guide shows how to install Keel, configure one model provider, start a session, answer approval prompts on the trusted screen, and check the audit log a run leaves.
 
 Keel is a research prototype for Apple silicon macOS and for Ubuntu 24.04 or
 later with KVM (x86_64; ARM64 is tested only in a nested VM). The host V8
@@ -53,8 +53,8 @@ cargo run -p keel-cli --bin keel -- setup
 keel doctor
 ~~~
 
-Setup builds Keel, prepares the pinned runtime artifacts—including the
-xterm-headless renderer—and installs a launcher at ~/.local/bin/keel by
+Setup builds Keel, prepares the pinned runtime artifacts, including the
+xterm-headless renderer, and installs a launcher at ~/.local/bin/keel by
 default. It also downloads the pinned Alpine `linux-virt` 6.12 guest kernel,
 checks its digest, and unpacks the kernel and modules. On ARM64 it extracts
 the raw kernel image from Alpine's EFI wrapper; on x86_64 the bzImage is
@@ -92,7 +92,7 @@ Keel supports one model provider per run. Credentials stay on the host and are u
 export ANTHROPIC_API_KEY='...'
 ~~~
 
-Host Claude Code SSO is not currently imported into Keel. Being logged in to Claude Code on the host therefore does not satisfy Keel's model credential check.
+Keel does not import a Claude Code SSO login from the host. Signing in to Claude Code on the host does not satisfy Keel's model credential check.
 
 ### Amazon Bedrock with AWS SSO
 
@@ -112,7 +112,7 @@ export KEEL_AWS_CREDENTIAL_PROCESS='aws configure export-credentials --profile P
 
 KEEL_AWS_CREDENTIAL_PROCESS may be any local command that prints the standard AWS credential-process JSON. Keel executes it on the host and uses the returned credentials for SigV4 signing. Do not place AWS credentials inside the workspace or guest.
 
-The currently tariffed Bedrock regions are us-east-1, us-east-2, and us-west-2.
+Keel has prices for three Bedrock regions: us-east-1, us-east-2, and us-west-2.
 Base (`anthropic.*`), US cross-region (`us.anthropic.*`), and global
 (`global.anthropic.*`) Anthropic inference-profile IDs are recognized; unknown
 families still fail closed before the guest starts, with the unsupported model
@@ -422,7 +422,7 @@ compromised agent would have.
 
 ### V8 in the host sandbox
 
-The host mode is deliberately lower assurance and is never silently selected. It is macOS-only; Linux refuses it. Grant it explicitly:
+The host mode is lower assurance, and Keel never selects it without an explicit grant. It is macOS-only; Linux refuses it. Grant it explicitly:
 
 ~~~sh
 keel mux --allow isolation:v8-sandboxed
@@ -453,7 +453,7 @@ Example:
 keel run --allow egress:api.anthropic.com --allow push:branch --provenance floor claude
 ~~~
 
-The lower-assurance host V8 profile additionally requires:
+The lower-assurance host V8 profile also requires:
 
 ~~~text
 isolation:v8-sandboxed
@@ -700,8 +700,8 @@ Keel mux keeps sessions available across terminal detachment. Press Ctrl-A to en
 Claude Code owns the normal full-screen display. Keel's sandboxed renderer
 feeds its PTY bytes through a pinned xterm-headless model and emits complete
 snapshots. The guest mux reserves one white footer row that keeps the available
-`Ctrl-A` commands visible. That footer is display-only and is not a trusted
-approval surface. While an approval is pending, the untrusted renderer replaces
+`Ctrl-A` commands visible. That footer is display-only, and approving there has no
+effect. While an approval is pending, the untrusted renderer replaces
 the bottom row with the notice above; use Ctrl-] or `Ctrl-A`, `/approve`, Enter
 to open the actual trusted approval view.
 
@@ -1129,7 +1129,7 @@ authorizations; the stored history remains evidence for inspection only.
 
 ### No model credential is set
 
-Configure ANTHROPIC_API_KEY, the Bedrock variables, or a credential source in section 3. Host Claude Code SSO is not currently consumed by Keel.
+Configure ANTHROPIC_API_KEY, the Bedrock variables, or a credential source in section 3. Keel does not use a Claude Code SSO login from the host.
 
 ### Credential sources refused
 

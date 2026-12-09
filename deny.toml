@@ -1,5 +1,12 @@
 [advisories]
 yanked = "deny"
+ignore = [
+    # chrono reaches keel-policy only through cedar-policy-core's default
+    # "datetime" feature, which cedar-policy enables. Keel calls no chrono
+    # API, and cedar 4.15 still depends on chrono. Remove this entry once
+    # cedar drops it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no fixed release; only cedar-policy-core uses it" },
+]
 
 [bans]
 multiple-versions = "warn"

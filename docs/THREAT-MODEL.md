@@ -1,6 +1,6 @@
 # Keel threat model
 
-This document defines the security problem Keel currently attempts to solve. It is written for a research prototype, not as a certification or production-security claim.
+This document defines the security problem Keel tries to solve. Keel is a research prototype, and this document is not a certification or a production security claim.
 
 ## 1. Scope
 
@@ -89,7 +89,7 @@ Keel is designed so that:
    `G`, when offered, creates only the displayed bounded host, port, and method
    grant, which never waives a reason or a lower floor the operator did not see.
 8. Security-relevant decisions are recorded in an authenticated, ordered audit chain.
-9. The trusted first-party Rust surface and its dependencies remain reviewable and mechanically constrained.
+9. The trusted first-party Rust code and its dependencies stay small enough to review, and CI enforces the line limits.
 
 These are design and implementation objectives under the assumptions above. They are not claims against a compromised host or trusted computing base.
 
@@ -185,7 +185,7 @@ The boundary does not defend against:
 - a host-kernel or hypervisor exploit;
 - a vulnerability in a trusted host relay;
 - a malicious runtime artifact admitted by the operator;
-- host data deliberately mounted or exposed to the guest.
+- host data the operator mounted or exposed to the guest.
 
 ### Host V8 sandbox
 
@@ -233,7 +233,7 @@ Keel must reject:
 Model budget values arrive in an untrusted run request. Values at or below the
 trusted defaults only narrow authority. Raising either the token or cost
 ceiling requires foreground trusted-terminal admission, and the admitted
-values—not ambient environment variables—are passed to the broker and recorded
+values, not ambient environment variables, are passed to the broker and recorded
 as enforcement state.
 
 The egress transport does not use one five-second timeout for both parsing and
@@ -292,7 +292,7 @@ broker's displayed read history. It must pass through secure attention and the
 kernel's operator channel, and it is recorded in the same audit chain. A later
 low-rank observation can lower the floor again.
 
-`gate-context` is deliberately weaker: it renders provenance at gates but does
+`gate-context` is weaker by design: it renders provenance at gates but does
 not add a minimum-rank violation. New and continued runs start with a rank-0
 direct-workspace observation. The shutdown `floor.json` is unsigned status
 metadata and is never accepted as authorization for another broker.
@@ -335,7 +335,7 @@ bytes are the ones the lockfile named, not that they are benign.
 
 Guest `HOME` and every writable path outside the workspace are tmpfs, so no
 host harness configuration and no earlier run's state is visible. A host V8
-run additionally reads the system paths its sandbox profile allows. Any new
+run also reads the system paths its sandbox profile allows. Any new
 channel must be added here, or treated as rank 0.
 
 ## 11. Approval threats
@@ -396,7 +396,7 @@ Audit events are ordered, hash-chained, and authenticated. Verification detects 
 
 By default an action records only a SHA-256 commitment to its exact target, so
 a private URL or internal host never enters the log. A run admitted with
-`--record-targets` additionally writes each network action's method, host,
+`--record-targets` also writes each network action's method, host,
 port, and query-free path in plain text, for incident response on untrusted
 code; the choice is shown on the admission screen, recorded in the manifest,
 and still passes through the audit redactor. Denials carry a trusted origin, an
@@ -442,7 +442,7 @@ The most important risks that remain even when Keel works as designed are:
 
 ## 15. Out of scope
 
-Keel does not currently claim:
+Keel does not claim:
 
 - protection from a malicious local operator;
 - protection from physical attacks;

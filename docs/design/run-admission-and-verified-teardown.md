@@ -63,7 +63,7 @@ slices.
 the evidence for promoting verdicts to enforcement. Without a manifest, an
 audit chain does not say which guest image, kernel, policy, provider, price, or
 capability set produced it, so sessions across those changes blend together.
-The provenance design also places W2–W4 enforcement after this binding.
+The provenance design also places W2 to W4 enforcement after this binding.
 
 ### Event
 
@@ -169,7 +169,7 @@ escalation was needed; one `check.N.KIND` field per resource, `ok` or the
 unmet postcondition followed by a secret-free identifier; and an overall `ok`.
 The broker adds a check for its own socket and directory, which it removes once
 no client can connect. The run exits nonzero, naming the postcondition, when a
-runtime-side check fails (D71–D73).
+runtime-side check fails (D71 to D73).
 
 `floor.json` is still saved after the seal: moving it would mean reading
 session facts before the broker has closed its pushes and reservations.
@@ -209,7 +209,7 @@ session facts before the broker has closed its pushes and reservations.
 
 ### Cost
 
-Estimated 250–320 trusted lines: `keel-input` about 200 (registry and checks),
+Estimated 250 to 320 trusted lines: `keel-input` about 200 (registry and checks),
 `keel-kernel` about 40 (event plumbing), and `keel-audit` about 20 (sink and
 verification rule). Status and report changes are untrusted.
 
@@ -487,7 +487,7 @@ original crash time.
 
 ## Implementation stages
 
-Stages 1, 2, 3, and 5 are implemented by the v1–v3 slices; stage 4 by the
+Stages 1, 2, 3, and 5 are implemented by the v1 to v3 slices; stage 4 by the
 v1 slice for the audit event and R1 for the private image copies; stage 6 by
 the v4 slice, and run automatically by the v5 slice. Stage 7 is implemented
 for backend hangs, ignored signals, and crashed runs (`ci/faults.py`, PLAN
@@ -521,7 +521,7 @@ D77); the other faults it lists are not injected.
 
 ## Scope and TCB budget
 
-The pragmatic implementation is expected to add roughly 700–1,200 first-party
+The pragmatic implementation is expected to add roughly 700 to 1,200 first-party
 lines across trusted validation, untrusted orchestration, schemas, and tests.
 This proposal predated D39. Since D65 each trusted crate is held to a line
 ratchet with no aggregate ceiling; trusted growth raises a ratchet with a stated

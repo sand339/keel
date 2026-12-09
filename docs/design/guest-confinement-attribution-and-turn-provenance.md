@@ -1,6 +1,6 @@
 # Action-centric provenance, guest confinement, and process attribution
 
-Status: W1–W6 as the table below states, all on `main`. Sections marked
+Status: W1 to W6 as the table below states, all on `main`. Sections marked
 **Implemented** describe current behavior; everything else is proposal.
 Security claims about Keel must still be judged from the source, tests, and
 [threat model](../THREAT-MODEL.md).
@@ -134,7 +134,7 @@ Each content source carries two labels:
 
 | Label | Values | Meaning |
 |---|---|---|
-| Integrity | rank 0–3, as today | How much the source can be trusted to instruct |
+| Integrity | rank 0 to 3, as today | How much the source can be trusted to instruct |
 | Confidentiality | `public`, `private`, `secret` | Who may receive it |
 
 Each sink, meaning a destination or effect, carries:
@@ -919,7 +919,7 @@ action-centric rules against today's prompts. Estimates:
 | 6 Attribution | `AssertedOrigin`, policy facts, gate rendering | keel-kernel | 170 |
 | **Total** | | | **~2,200** |
 
-Workstreams 1–3 and 6 total about 1,370 lines. Workstream 4 adds about 830 and
+Workstreams 1 to 3 and 6 total about 1,370 lines. Workstream 4 adds about 830 and
 would leave under 500 lines of reserve. Workstream 4's trusted code therefore
 lands last, and only if its shadow results justify it.
 
