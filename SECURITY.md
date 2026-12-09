@@ -1,8 +1,8 @@
 # Security policy
 
-Keel is a research prototype that executes potentially hostile AI workloads. Please read the [threat model](docs/THREAT-MODEL.md) before treating unexpected behavior as a vulnerability.
+Keel is a research prototype that runs AI workloads it treats as hostile. Please read the [threat model](docs/THREAT-MODEL.md) before treating unexpected behavior as a vulnerability.
 
-Keel is not yet a production security product. Its current limitations are documented rather than hidden, but bypasses of a stated security objective are still important and should be reported privately.
+Keel is not a production security product. The threat model lists its known limitations. Report any bypass of a stated security objective privately.
 
 ## Supported versions
 
@@ -14,7 +14,7 @@ Keel has no stable release series yet.
 | Older commits, forks, and locally modified builds | Not supported |
 | Unreleased roadmap or design-note behavior | Not implemented and therefore not supported |
 
-Security fixes may require updating the default branch, rebuilding runtime artifacts, and rerunning keel setup. There is currently no promise of patch releases for older revisions.
+Security fixes may require updating the default branch, rebuilding runtime artifacts, and rerunning keel setup. The project does not publish patch releases for older revisions.
 
 ## Report a vulnerability
 
@@ -28,7 +28,7 @@ Do not include vulnerability details in a public issue, pull request, discussion
 
 If private vulnerability reporting is unavailable, open a public issue containing only a request for a private reporting channel. Do not identify the affected component or include reproduction details in that issue.
 
-Repository maintainers should enable **Private vulnerability reporting** under **Settings → Code security and analysis** before the first public release.
+Repository maintainers should enable **Private vulnerability reporting** under **Settings**, then **Code security and analysis**, before the first public release.
 
 ## What to include
 
@@ -82,7 +82,7 @@ This is a best-effort research project. Maintainers aim to:
 
 - acknowledge a complete report within three business days;
 - provide an initial assessment within fourteen days;
-- keep the reporter informed when the assessment materially changes;
+- tell the reporter when the assessment changes;
 - coordinate a fix and disclosure date according to severity and exploitability;
 - credit the reporter when requested and safe to do so.
 

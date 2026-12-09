@@ -1,8 +1,8 @@
 # Keel
 
-Keel is a research prototype for running AI coding and research workloads inside a local security boundary. It treats the model, its harness, repository content, tool output, and network content as potentially hostile, then places sensitive actions behind a small trusted kernel.
+Keel is a research prototype for running AI coding and research workloads inside a local security boundary. It treats the model, the harness that drives it (Claude Code, for example), repository content, tool output, and network content as hostile. Sensitive actions go through a small trusted kernel.
 
-Keel runs on Apple silicon macOS and on Ubuntu Linux with KVM (tested on 24.04 x86_64). It is suitable for research, evaluation, and local experimentation; it is not yet production ready.
+Keel runs on Apple silicon macOS and on Ubuntu Linux with KVM (tested on 24.04 x86_64). It is a prototype for local research and evaluation, not for production.
 
 <p align="center">
   <img src="docs/assets/keel-launcher.png" alt="Keel secure-session launcher with Claude Code and V8 isolation profiles" width="900">
@@ -29,7 +29,7 @@ of the person who launched it. Keel is for the moments when that matters:
 - **Showing afterwards what happened:** every run ends with a signed audit chain
   and teardown receipt.
 
-Conventional sandboxing helps, but it does not answer questions such as:
+A conventional sandbox does not answer questions such as these:
 
 - May this particular process send data to this destination?
 - Did the proposed write depend on untrusted input?
@@ -58,7 +58,7 @@ Keel kernel ── policy + provenance + budgets + audit
    +── brokered relays ── network, Git, MCP, and credential use
 ~~~
 
-The workload proposes actions. Keel reconstructs and validates those actions, rejects structurally unsafe requests, evaluates policy and provenance constraints, asks for trusted operator approval when required, lets narrow relays perform permitted actions, and records authenticated audit events. The relays transport effects but do not grant their own authority.
+The workload proposes actions. Keel rebuilds each action from the raw request and rejects malformed or structurally unsafe ones. It then checks policy and provenance, and asks the operator on the trusted screen when a rule requires approval. A relay carries out each permitted action, and Keel writes an authenticated audit event for it. A relay cannot permit an action by itself.
 
 ## Isolation profiles
 
@@ -68,7 +68,7 @@ The workload proposes actions. Keel reconstructs and validates those actions, re
 | V8 script - microVM | JavaScript automation with the stronger boundary | Node/V8 inside the microVM |
 | V8 script - host sandbox | Fast local JavaScript experiments, macOS only | Pinned Deno process with restricted capabilities; lower assurance and requires an explicit grant |
 
-The two V8 profiles use the same trusted action broker, policy, provenance, budgets, and audit pipeline. They differ in where the JavaScript engine runs and therefore in the strength of the isolation boundary.
+The two V8 profiles use the same trusted action broker, policy, provenance, budgets, and audit pipeline. They differ in where the JavaScript engine runs, so the microVM profile has the stronger boundary.
 
 ## What the guest provides
 
@@ -273,7 +273,7 @@ lower-assurance process starts.
 | Scoped runs refuse everything outside their scope | [`scoped_run.rs`](crates/trusted/keel-input/tests/scoped_run.rs) |
 | Every run records its admission manifest first | [`admission_manifest.rs`](crates/trusted/keel-input/tests/admission_manifest.rs) |
 | The audit log is authenticated, hash-chained, and sealed | [`verification_status.rs`](crates/trusted/keel-audit/tests/verification_status.rs) |
-| The trusted code is about 20,300 lines, each crate held to a line ratchet, under a hard 30,000-line ceiling | [`check_invariants.py`](ci/check_invariants.py) I1 |
+| The trusted code is about 20,300 lines, each crate held to a line budget, under a hard 30,000-line ceiling | [`check_invariants.py`](ci/check_invariants.py) I1 |
 
 Out of scope: judging whether an action is harmful, stopping an operator from
 approving an accurately shown action, exfiltration through permitted output,
@@ -309,9 +309,9 @@ and a compromised host, hypervisor, or trusted dependency. See the
 
 ## Project status
 
-The repository contains working microVM and V8 execution paths, policy enforcement, a conservative session-wide provenance floor, trusted approvals, credential-aware relays, process attribution, an audited admission manifest, session management, checked teardown with a signed stop receipt, crash recovery from the audit chain, and authenticated audit logs. The action-centric verdicts and the per-turn context digest log run in shadow mode while their data is measured. Remaining work includes enforcement of those verdicts, a published security evaluation, Linux and VM tests in CI, and host V8 on Linux (see the [roadmap](docs/ROADMAP.md)).
+The repository has working microVM and V8 execution paths, policy enforcement, a session-wide provenance floor, trusted approvals, relays that add credentials at the boundary, process attribution, an audited admission manifest, session management, checked teardown with a signed stop receipt, crash recovery from the audit chain, and authenticated audit logs. The action-centric verdicts and the per-turn context digest log run in shadow mode: Keel records them but does not enforce them yet. Remaining work includes enforcement of those verdicts, a published security evaluation, Linux and VM tests in CI, and host V8 on Linux (see the [roadmap](docs/ROADMAP.md)).
 
-Security-sensitive behavior should be judged from the current source, tests, and threat model—not from roadmap items or design proposals.
+Judge security behavior from the current source, tests, and threat model. Roadmap items and design proposals describe work that is not built yet.
 
 ## License
 

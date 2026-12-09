@@ -360,16 +360,16 @@ provenance behavior, guest-visible tools, and teardown outcomes must match.
 
 | Target | Estimated effort | Approximate new code |
 |---|---:|---:|
-| ARM64 Linux development prototype | 2–3 weeks | 1,500–2,500 lines |
-| Ubuntu x86_64 feature parity | 4–6 weeks | 3,000–5,000 lines |
-| Polished ARM64/x86_64 release | 6–9 weeks | 4,000–7,000 lines |
+| ARM64 Linux development prototype | 2 to 3 weeks | 1,500 to 2,500 lines |
+| Ubuntu x86_64 feature parity | 4 to 6 weeks | 3,000 to 5,000 lines |
+| Polished ARM64/x86_64 release | 6 to 9 weeks | 4,000 to 7,000 lines |
 
 Most additions remain outside the TCB: the Cloud Hypervisor launcher, relay
 extraction, `virtiofsd` supervision, guest images, and setup are untrusted.
 The trusted kernel, policy, provenance, audit, and secrets crates are already
 portable. The trusted Linux-specific code sits in `keel-input-runtime`:
 
-The estimate before building was 350–500 trusted lines, all in
+The estimate before building was 350 to 500 trusted lines, all in
 `keel-input-runtime`. The build used 221, raising the `keel-input` ratchet
 from 4,768 to 4,989:
 

@@ -4,9 +4,9 @@ Future work only. What is built is in [Architecture](ARCHITECTURE.md); its
 history is in the decision log and Git. Order expresses dependency and security
 priority, not a delivery date.
 
-## R2 — Security evaluation and reproducible evidence
+## R2: Security evaluation and reproducible evidence
 
-Turn the test suite into a publishable evaluation of Keel's claims.
+Publish an evaluation that tests each of Keel's claims.
 
 Built so far: a claims ledger that ties every threat-model objective to a
 positive and a negative test and is checked in CI, and a scripted attacker
@@ -18,7 +18,7 @@ positive and a negative test and is checked in CI, and a scripted attacker
   laundering, and audit tampering;
 - fuzzing for action parsers, relay framing, policy inputs, and audit
   verification;
-- measurements of trusted-code size, dependency surface, startup time,
+- measurements of trusted-code size, dependency count, startup time,
   overhead, approval latency, and relay throughput, on macOS and Linux;
 - negative tests for what Keel intentionally does not prevent;
 - published source revision, platform, artifact hashes, commands, and raw
@@ -33,9 +33,9 @@ Exit criteria:
 
 ## Enforce the action-centric verdicts
 
-Task intent outside branch scopes and the action-centric decision table are
-recorded in shadow and do not decide yet. Promote them once real sessions show
-they help, measured with `keel report --axes`:
+Keel records task intent outside branch scopes and the action-centric decision
+table in shadow mode, and neither decides an action yet. Enforce them once real
+sessions show they help, measured with `keel report --axes`:
 
 - a run of real sessions, on both platforms, where the action-centric rules
   remove more prompts than they add;
@@ -107,8 +107,8 @@ Exit criteria:
 
 ## More harnesses
 
-Only Claude Code runs in the guest. The boundary is meant to be agent-agnostic;
-a second harness tests that claim.
+Only the Claude Code harness runs in the guest. The boundary is meant to work
+with any harness, and a second harness would test that claim.
 
 - one more coding agent, such as Codex CLI or Gemini CLI, with its provider
   brokered by the trusted proxy like the existing ones;
@@ -158,7 +158,7 @@ get their own reviewed attestation design.
 ## Cross-cutting
 
 - the first signed release (key-pair signing is built, D90), releases built
-  and signed in CI so the signer is a workflow rather than a key, and notarized macOS
+  and signed in CI so a CI workflow signs rather than a maintainer's key, and notarized macOS
   binaries;
 - a software bill of materials and dependency provenance;
 - ARM64 Linux on real hardware (it is tested only in a nested VM);
