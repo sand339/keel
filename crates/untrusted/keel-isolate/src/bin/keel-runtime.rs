@@ -479,8 +479,8 @@ fn create_control(
     )?;
     if env::var("KEEL_MODEL_PROVIDER").as_deref() == Ok("openrouter") {
         // OpenRouter takes the key as a bearer token, and the harness must send
-        // every request, including its background ones, to the one model whose
-        // price the operator admitted.
+        // every request, including its background ones, to the one model the
+        // operator admitted.
         writeln!(
             file,
             "export KEEL_MODEL_PROVIDER=openrouter ANTHROPIC_BASE_URL=https://openrouter.ai/api ANTHROPIC_AUTH_TOKEN={} ANTHROPIC_API_KEY=",
@@ -609,7 +609,6 @@ mod tests {
             auth: None,
             scoped: keel_cli::ScopeRequest::default(),
             model_token_budget: keel_cli::DEFAULT_MODEL_TOKEN_BUDGET,
-            model_cost_budget_microusd: keel_cli::DEFAULT_MODEL_COST_BUDGET_MICROUSD,
         };
         let control =
             create_control(&request, Some(OsStr::new("PUBLIC CERTIFICATE"))).expect("control");

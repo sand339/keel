@@ -150,7 +150,9 @@ impl SessionPolicyArtifact {
             .transpose()?;
         let mut capabilities = BTreeSet::new();
         for grant in translation.grants {
-            capabilities.insert(normalize_capability(&grant)?);
+            for grant in expand_registry_grant(&grant)? {
+                capabilities.insert(normalize_capability(&grant)?);
+            }
         }
         for constraint in translation.constraints {
             capabilities.insert(normalize_constraint(&constraint)?);
@@ -403,19 +405,12 @@ impl SessionPolicyArtifact {
     }
 }
 
-/// Runs the host Claude CLI as an untrusted translator with tools disabled and
-/// structured output constrained to [`SessionPolicyTranslation`].
-///
-/// # Errors
-///
-/// Returns an error if Claude cannot start, rejects the request, or emits an
-/// invalid structured result.
-pub fn translate_with_claude(source: &str) -> Result<SessionPolicyTranslation, CompileError> {
-    validate_source(source)?;
-    let schema = r#"{"type":"object","additionalProperties":false,"properties":{"repository":{"anyOf":[{"type":"string"},{"type":"null"}]},"grants":{"type":"array","items":{"anyOf":[{"enum":["push:branch","pr:create","github:read-private-issues","isolation:v8-sandboxed","workspace:public"]},{"type":"string","pattern":"^egress:[A-Za-z0-9._-]+$"},{"type":"string","pattern":"^(push:ref:refs/heads/|pr:target:)[A-Za-z0-9._/-]+\\*?$"}]}},"constraints":{"type":"array","items":{"enum":["deny:force-push"]}},"blockers":{"type":"array","items":{"type":"string"}},"notes":{"type":"array","items":{"type":"string"}}},"required":["repository","grants","constraints","blockers","notes"]}"#;
-    let system = "Translate the operator's policy into Keel's closed session-policy schema. \
+const SESSION_TRANSLATOR_SYSTEM: &str = "Translate the operator's policy into Keel's closed session-policy schema. \
 Allowed grants are exactly push:branch, pr:create, github:read-private-issues, \
-isolation:v8-sandboxed, and egress:EXACT_DNS_HOST. github:read-private-issues permits only \
+isolation:v8-sandboxed, egress:EXACT_DNS_HOST, and registry:NAME. registry:NAME admits a named \
+package registry, one of cargo, npm, pypi, go, rubygems, maven, gradle, nuget, packagist, and hex; \
+Keel expands it into that registry's exact read-only hosts. Use it only when the operator names \
+the registry or says the session installs that ecosystem's dependencies. github:read-private-issues permits only \
 authenticated reads of individual issues in the exact GitHub repository; it does not imply PR \
 creation or push authority. isolation:v8-sandboxed is granted only when the operator explicitly \
 permits Keel's lower-assurance host V8 isolation mode. Repository-scoped grants require \
@@ -425,6 +420,17 @@ an allowed force push, default-branch push, merge, publication, deletion, wildca
 credential access, filesystem scope, permanent grants, or ambiguous language into a grant; put \
 each such clause in blockers. Session is the only lifetime. Notes may explain conservative \
 interpretation. Return only the schema object.";
+
+/// Runs the host Claude CLI as an untrusted translator with tools disabled and
+/// structured output constrained to [`SessionPolicyTranslation`].
+///
+/// # Errors
+///
+/// Returns an error if Claude cannot start, rejects the request, or emits an
+/// invalid structured result.
+pub fn translate_with_claude(source: &str) -> Result<SessionPolicyTranslation, CompileError> {
+    validate_source(source)?;
+    let schema = r#"{"type":"object","additionalProperties":false,"properties":{"repository":{"anyOf":[{"type":"string"},{"type":"null"}]},"grants":{"type":"array","items":{"anyOf":[{"enum":["push:branch","pr:create","github:read-private-issues","isolation:v8-sandboxed","workspace:public"]},{"type":"string","pattern":"^egress:[A-Za-z0-9._-]+$"},{"type":"string","pattern":"^registry:[a-z]+$"},{"type":"string","pattern":"^(push:ref:refs/heads/|pr:target:)[A-Za-z0-9._/-]+\\*?$"}]}},"constraints":{"type":"array","items":{"enum":["deny:force-push"]}},"blockers":{"type":"array","items":{"type":"string"}},"notes":{"type":"array","items":{"type":"string"}}},"required":["repository","grants","constraints","blockers","notes"]}"#;
     let mut child =
         Command::new(std::env::var_os("KEEL_POLICY_TRANSLATOR").unwrap_or_else(|| "claude".into()))
             .args([
@@ -434,7 +440,7 @@ interpretation. Return only the schema object.";
                 "--json-schema",
                 schema,
                 "--system-prompt",
-                system,
+                SESSION_TRANSLATOR_SYSTEM,
                 "--tools",
                 "",
                 "--permission-prompts",
@@ -764,6 +770,32 @@ pub(crate) fn scoped_grant(value: &str) -> Option<Result<String, CompileError>> 
     })
 }
 
+/// Registry names a translator may use in `registry:NAME`, as the prompts
+/// list them. A test keeps this in step with `keel_provenance::registry`.
+pub(crate) const REGISTRY_NAMES: &str =
+    "cargo, npm, pypi, go, rubygems, maven, gradle, nuget, packagist, and hex";
+
+/// Expands a `registry:NAME` grant into that registry's exact `egress:HOST`
+/// grants, so an artifact, its hash, and the operator's acceptance name
+/// hosts, never a name whose meaning a later Keel could change. Any other
+/// grant is returned unchanged.
+pub(crate) fn expand_registry_grant(value: &str) -> Result<Vec<String>, CompileError> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    let Some(name) = trimmed.strip_prefix("registry:") else {
+        return Ok(vec![value.to_owned()]);
+    };
+    let entry = keel_provenance::registry::registry(name).ok_or_else(|| {
+        CompileError::new(format!(
+            "unknown registry `{name}`; known: {REGISTRY_NAMES}"
+        ))
+    })?;
+    Ok(entry
+        .hosts
+        .iter()
+        .map(|host| format!("egress:{host}"))
+        .collect())
+}
+
 fn normalize_capability(value: &str) -> Result<String, CompileError> {
     if let Some(scope) = scoped_grant(value) {
         return scope;
@@ -929,6 +961,29 @@ mod tests {
     use super::{ArtifactStatus, SessionPolicyArtifact, SessionPolicyTranslation};
     use std::fs;
 
+    #[test]
+    fn registry_grants_expand_to_exact_hosts() {
+        assert_eq!(
+            super::expand_registry_grant("registry:go").unwrap(),
+            ["egress:proxy.golang.org", "egress:sum.golang.org"]
+        );
+        assert_eq!(
+            super::expand_registry_grant("push:branch").unwrap(),
+            ["push:branch"]
+        );
+        assert!(super::expand_registry_grant("registry:cpan").is_err());
+        let names: Vec<&str> = keel_provenance::registry::REGISTRIES
+            .iter()
+            .map(|entry| entry.name)
+            .collect();
+        let (head, last) = names.split_at(names.len() - 1);
+        assert_eq!(
+            super::REGISTRY_NAMES,
+            format!("{}, and {}", head.join(", "), last[0])
+        );
+        assert!(super::SESSION_TRANSLATOR_SYSTEM.contains(super::REGISTRY_NAMES));
+    }
+
     fn translation() -> SessionPolicyTranslation {
         SessionPolicyTranslation {
             repository: Some("example-org/keel-live-test".to_owned()),
@@ -941,6 +996,28 @@ mod tests {
             blockers: Vec::new(),
             notes: vec!["ordinary pushes only".to_owned()],
         }
+    }
+
+    #[test]
+    fn a_registry_grant_is_stored_as_its_hosts() {
+        let mut source = translation();
+        source.grants.push("Registry:PyPI".to_owned());
+        let artifact =
+            SessionPolicyArtifact::draft("Pushes, PRs, docs.rs, and PyPI installs.", source, 10)
+                .unwrap();
+        assert_eq!(
+            artifact.interpretation.capabilities,
+            [
+                "egress:docs.rs",
+                "egress:files.pythonhosted.org",
+                "egress:pypi.org",
+                "pr:create",
+                "push:branch"
+            ]
+        );
+        let mut unknown = translation();
+        unknown.grants.push("registry:cpan".to_owned());
+        assert!(SessionPolicyArtifact::draft("CPAN installs.", unknown, 10).is_err());
     }
 
     #[test]

@@ -943,6 +943,7 @@ name = "keel-compile"
 version = "0.1.1"
 dependencies = [
  "cedar-policy",
+ "keel-provenance",
  "regorus",
  "ring",
  "serde",

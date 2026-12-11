@@ -137,6 +137,44 @@ fn rule_four_escalates_push_after_reading_an_unowned_host() {
 }
 
 #[test]
+fn rule_four_ignores_hosts_whose_content_ranked_as_operator_data() {
+    // PLAN D106: an artifact the lockfile pins, or the origin's own push
+    // exchange, is ranked operator data and must not make a push follow an
+    // unowned host. A low rank anywhere, or no rank at all, still does.
+    let policy = StatefulPolicy::new().expect("the shipped bundle must parse and validate");
+    let source = SourceRef::Host {
+        host: "registry.npmjs.org".to_owned(),
+        path: "/is-number/-/is-number-7.0.0.tgz".to_owned(),
+    };
+    let observation = |rank| FloorObservation {
+        rank,
+        source: source.clone(),
+        timestamp_ms: 1,
+    };
+    let mut facts = baseline();
+    facts.sources_read = [source.clone()].into();
+    facts.floor_history = vec![observation(2)];
+    assert_eq!(
+        policy.decide(Action::Push, &facts).unwrap(),
+        Decision::Allow
+    );
+
+    facts.floor_history = vec![observation(2), observation(0)];
+    assert_eq!(
+        policy.decide(Action::Push, &facts).unwrap(),
+        Decision::Escalate,
+        "one low-ranked response from the host must still count"
+    );
+
+    facts.floor_history = Vec::new();
+    assert_eq!(
+        policy.decide(Action::Push, &facts).unwrap(),
+        Decision::Escalate,
+        "an unranked source must still count"
+    );
+}
+
+#[test]
 fn scenario_matrix_detects_accidental_over_and_under_permissiveness() {
     let policy = StatefulPolicy::new().expect("the shipped bundle must parse and validate");
     policy

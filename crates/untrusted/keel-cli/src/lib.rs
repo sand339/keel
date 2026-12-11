@@ -4,7 +4,6 @@ mod setup;
 
 pub mod export;
 pub mod init;
-mod openrouter;
 pub mod sources;
 use keel_audit::{AuditRecord, RunKey, TeardownReceipt, read_verified_file, read_verified_prefix};
 use keel_compile::{PolicyArtifact, SessionPolicyArtifact};
@@ -43,11 +42,9 @@ pub const DEFAULT_VM_MEMORY_GIB: usize = 2;
 /// refuses anything above what Virtualization.framework allows on the host.
 pub const MAX_VM_MEMORY_GIB: usize = 64;
 
-/// Default per-run ceiling for model input and output tokens.
-pub const DEFAULT_MODEL_TOKEN_BUDGET: u64 = 1_000_000;
-
-/// Default per-run model cost ceiling, measured in millionths of a US dollar.
-pub const DEFAULT_MODEL_COST_BUDGET_MICROUSD: u64 = 20_000_000;
+/// Default per-run ceiling for model input and output tokens. It matches the
+/// kernel's default, so only a larger ceiling needs operator admission.
+pub const DEFAULT_MODEL_TOKEN_BUDGET: u64 = 20_000_000;
 
 const fn default_vm_cpus() -> usize {
     DEFAULT_VM_CPUS
@@ -59,10 +56,6 @@ const fn default_vm_memory_gib() -> usize {
 
 const fn default_model_token_budget() -> u64 {
     DEFAULT_MODEL_TOKEN_BUDGET
-}
-
-const fn default_model_cost_budget_microusd() -> u64 {
-    DEFAULT_MODEL_COST_BUDGET_MICROUSD
 }
 
 /// Top-level parsed CLI operation.
@@ -451,9 +444,6 @@ pub struct RunRequest {
     /// Maximum model input and output tokens charged to this run.
     #[serde(default = "default_model_token_budget")]
     pub model_token_budget: u64,
-    /// Maximum model cost charged to this run, in millionths of a US dollar.
-    #[serde(default = "default_model_cost_budget_microusd")]
-    pub model_cost_budget_microusd: u64,
 }
 
 /// One concrete source that lowered the persisted floor.
@@ -659,7 +649,7 @@ fn parse_run_with_default(
     let mut model = None;
     let mut scoped = ScopeArguments::default();
     let mut auth = None;
-    let mut model_budget = ModelBudgetArguments::default();
+    let mut model_token_budget = None;
     let mut index = 0;
     let mut passthrough = false;
 
@@ -675,7 +665,7 @@ fn parse_run_with_default(
                 "--allow" => {
                     let capability = next_utf8(arguments, &mut index, "--allow")?;
                     validate_label(&capability, "capability")?;
-                    allow.push(capability);
+                    allow.extend(expand_registry(capability)?);
                 }
                 "--policy" => {
                     if policy.is_some() {
@@ -733,8 +723,17 @@ fn parse_run_with_default(
                 "--auth" => {
                     auth = Some(parse_auth(&next_utf8(arguments, &mut index, "--auth")?)?);
                 }
-                option @ ("--model-token-budget" | "--model-cost-budget") => {
-                    parse_model_budget_option(option, arguments, &mut index, &mut model_budget)?;
+                "--model-token-budget" => {
+                    if model_token_budget.is_some() {
+                        return Err(CliError::new(
+                            "--model-token-budget may be supplied only once",
+                        ));
+                    }
+                    model_token_budget = Some(parse_model_token_budget(&next_utf8(
+                        arguments,
+                        &mut index,
+                        "--model-token-budget",
+                    )?)?);
                 }
                 option if harness.is_none() && scoped.parse(option, arguments, &mut index)? => {}
                 option if option.starts_with('-') && harness.is_none() => {
@@ -776,10 +775,7 @@ fn parse_run_with_default(
         model,
         auth,
         scoped: scoped.finish()?,
-        model_token_budget: model_budget.tokens.unwrap_or(DEFAULT_MODEL_TOKEN_BUDGET),
-        model_cost_budget_microusd: model_budget
-            .cost_microusd
-            .unwrap_or(DEFAULT_MODEL_COST_BUDGET_MICROUSD),
+        model_token_budget: model_token_budget.unwrap_or(DEFAULT_MODEL_TOKEN_BUDGET),
     };
     validate_parsed_isolation(&request)?;
     Ok(request)
@@ -814,44 +810,6 @@ fn parse_auth(value: &str) -> Result<String, CliError> {
     }
 }
 
-#[derive(Default)]
-struct ModelBudgetArguments {
-    tokens: Option<u64>,
-    cost_microusd: Option<u64>,
-}
-
-fn parse_model_budget_option(
-    option: &str,
-    arguments: &[OsString],
-    index: &mut usize,
-    budget: &mut ModelBudgetArguments,
-) -> Result<(), CliError> {
-    match option {
-        "--model-token-budget" => {
-            if budget.tokens.is_some() {
-                return Err(CliError::new(
-                    "--model-token-budget may be supplied only once",
-                ));
-            }
-            budget.tokens = Some(parse_model_token_budget(&next_utf8(
-                arguments, index, option,
-            )?)?);
-        }
-        "--model-cost-budget" => {
-            if budget.cost_microusd.is_some() {
-                return Err(CliError::new(
-                    "--model-cost-budget may be supplied only once",
-                ));
-            }
-            budget.cost_microusd = Some(parse_model_cost_budget(&next_utf8(
-                arguments, index, option,
-            )?)?);
-        }
-        _ => unreachable!("caller restricts model budget options"),
-    }
-    Ok(())
-}
-
 fn parse_model_token_budget(value: &str) -> Result<u64, CliError> {
     let budget = value
         .parse::<u64>()
@@ -859,48 +817,6 @@ fn parse_model_token_budget(value: &str) -> Result<u64, CliError> {
     if budget == 0 {
         return Err(CliError::new(
             "--model-token-budget must be greater than zero",
-        ));
-    }
-    Ok(budget)
-}
-
-fn parse_model_cost_budget(value: &str) -> Result<u64, CliError> {
-    const MICROUSD_PER_USD: u64 = 1_000_000;
-    let invalid = || {
-        CliError::new(
-            "--model-cost-budget must be a positive USD amount with at most six decimal places",
-        )
-    };
-    let (dollars, fractional) = match value.split_once('.') {
-        Some((dollars, fractional))
-            if !dollars.is_empty() && !fractional.is_empty() && !fractional.contains('.') =>
-        {
-            (dollars, fractional)
-        }
-        Some(_) => return Err(invalid()),
-        None => (value, ""),
-    };
-    if dollars.is_empty()
-        || !dollars.bytes().all(|byte| byte.is_ascii_digit())
-        || !fractional.bytes().all(|byte| byte.is_ascii_digit())
-        || fractional.len() > 6
-    {
-        return Err(invalid());
-    }
-    let dollars = dollars.parse::<u64>().map_err(|_| invalid())?;
-    let fractional = if fractional.is_empty() {
-        0
-    } else {
-        let digits = u32::try_from(fractional.len()).map_err(|_| invalid())?;
-        fractional.parse::<u64>().map_err(|_| invalid())? * 10_u64.pow(6 - digits)
-    };
-    let budget = dollars
-        .checked_mul(MICROUSD_PER_USD)
-        .and_then(|whole| whole.checked_add(fractional))
-        .ok_or_else(invalid)?;
-    if budget == 0 {
-        return Err(CliError::new(
-            "--model-cost-budget must be greater than zero",
         ));
     }
     Ok(budget)
@@ -1330,32 +1246,161 @@ pub fn validate_v8_request_entry(
     Ok(())
 }
 
-/// Adds registry hosts implied by dependency lockfiles to the task manifest.
+/// Workspace files that suggest a registry, by name in
+/// `keel_provenance::registry::REGISTRIES`. A `*.EXT` entry matches any file
+/// with that extension. [`manifest_names`] says where Keel looks.
+const REGISTRY_TRIGGERS: &[(&str, &[&str])] = &[
+    ("cargo", &["Cargo.lock", "Cargo.toml"]),
+    (
+        "npm",
+        &[
+            "package-lock.json",
+            "npm-shrinkwrap.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "package.json",
+        ],
+    ),
+    (
+        "pypi",
+        &[
+            "uv.lock",
+            "poetry.lock",
+            "Pipfile.lock",
+            "Pipfile",
+            "requirements.txt",
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+        ],
+    ),
+    ("go", &["go.sum", "go.mod"]),
+    ("rubygems", &["Gemfile.lock", "Gemfile"]),
+    ("maven", &["pom.xml", "build.gradle", "build.gradle.kts"]),
+    (
+        "gradle",
+        &[
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            "settings.gradle.kts",
+        ],
+    ),
+    (
+        "nuget",
+        &[
+            "packages.config",
+            "Directory.Packages.props",
+            "nuget.config",
+            "NuGet.Config",
+            "*.csproj",
+            "*.fsproj",
+            "*.vbproj",
+            "*.sln",
+        ],
+    ),
+    ("packagist", &["composer.json", "composer.lock"]),
+    ("hex", &["mix.exs", "mix.lock"]),
+];
+
+/// Expands `registry:NAME` into the registry's `egress:HOST` capabilities.
+/// Any other capability passes through unchanged.
+fn expand_registry(capability: String) -> Result<Vec<String>, CliError> {
+    let Some(name) = capability.strip_prefix("registry:") else {
+        return Ok(vec![capability]);
+    };
+    let entry = keel_provenance::registry::registry(name).ok_or_else(|| {
+        let known: Vec<&str> = keel_provenance::registry::REGISTRIES
+            .iter()
+            .map(|entry| entry.name)
+            .collect();
+        CliError::new(format!(
+            "unknown registry `{name}`; known: {}",
+            known.join(", ")
+        ))
+    })?;
+    Ok(entry
+        .hosts
+        .iter()
+        .map(|host| format!("egress:{host}"))
+        .collect())
+}
+
+/// How deep below the workspace root manifests are looked for (the root is 0).
+const MANIFEST_DEPTH: usize = 4;
+/// Directory entries read at most while looking, so a huge tree costs little.
+const MANIFEST_ENTRIES: usize = 20_000;
+/// Directories that hold other projects' code, whose manifests say nothing
+/// about what this workspace installs. Hidden directories are skipped too,
+/// and so is any directory marked as a cache with `CACHEDIR.TAG`, which is
+/// how Cargo marks `target/`. Generic names such as `target` or `build` are
+/// not skipped by name: a project may keep its code there.
+const MANIFEST_SKIP: &[&str] = &[
+    "node_modules",
+    "vendor",
+    "venv",
+    "__pycache__",
+    "deps",
+    "_build",
+    "Pods",
+];
+
+/// File names under the workspace, down to [`MANIFEST_DEPTH`], without
+/// following symlinks or entering [`MANIFEST_SKIP`] and hidden directories.
+fn manifest_names(workspace: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut pending = vec![(workspace.to_path_buf(), 0)];
+    let mut budget = MANIFEST_ENTRIES;
+    while let Some((directory, depth)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if budget == 0 {
+                return names;
+            }
+            budget -= 1;
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if kind.is_file() {
+                names.insert(name);
+            } else if kind.is_dir()
+                && depth < MANIFEST_DEPTH
+                && !name.starts_with('.')
+                && !MANIFEST_SKIP.contains(&name.as_str())
+                && !entry.path().join("CACHEDIR.TAG").exists()
+            {
+                pending.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    names
+}
+
+/// Adds registry hosts implied by dependency manifests and lockfiles in the
+/// workspace to the task manifest.
 ///
 /// These are suggestions only: the trusted runtime renders the resulting
 /// manifest and requires operator admission before granting them.
 pub fn derive_workspace_egress(request: &mut RunRequest, workspace: &Path) {
-    let groups: &[(&[&str], &[&str])] = &[
-        (
-            &["Cargo.lock"],
-            &["crates.io", "index.crates.io", "static.crates.io"],
-        ),
-        (
-            &["package-lock.json", "pnpm-lock.yaml", "yarn.lock"],
-            &["registry.npmjs.org"],
-        ),
-        (
-            &["uv.lock", "poetry.lock", "Pipfile.lock"],
-            &["pypi.org", "files.pythonhosted.org"],
-        ),
-        (&["go.sum"], &["proxy.golang.org"]),
-        (&["Gemfile.lock"], &["rubygems.org"]),
-    ];
-    for (files, hosts) in groups {
-        if files.iter().any(|file| workspace.join(file).is_file()) {
+    let names = manifest_names(workspace);
+    for (name, files) in REGISTRY_TRIGGERS {
+        let present = files.iter().any(|file| match file.strip_prefix("*.") {
+            Some(extension) => names.iter().any(|found| {
+                Path::new(found)
+                    .extension()
+                    .is_some_and(|found| found == extension)
+            }),
+            None => names.contains(*file),
+        });
+        if let (true, Some(entry)) = (present, keel_provenance::registry::registry(name)) {
             request
                 .allow
-                .extend(hosts.iter().map(|host| format!("egress:{host}")));
+                .extend(entry.hosts.iter().map(|host| format!("egress:{host}")));
         }
     }
     request.allow.sort();
@@ -1629,11 +1674,7 @@ fn apply_model_auth(command: &mut ProcessCommand, request: &RunRequest) -> Resul
 anthropic/claude-sonnet-4.6",
                 )
             })?;
-        let (input, output) = openrouter::price_snapshot(model)?;
-        command.env(
-            "KEEL_OPENROUTER_TARIFF",
-            format!("{model}={input},{output}"),
-        );
+        command.env("KEEL_OPENROUTER_MODEL", model);
     }
     Ok(())
 }
@@ -3542,7 +3583,7 @@ pub fn write_runtime_request_in(
 /// Returns concise command help.
 #[must_use]
 pub const fn help() -> &'static str {
-    "usage:\n  keel setup [--prebuilt RELEASE_DIR]\n  keel setup --install-reaper | --remove-reaper\n  keel init [--set PROVIDER=COMMAND]... [--model PROVIDER=MODEL]... [--region REGION] [--github COMMAND] [--default PROVIDER]\n  keel doctor\n  keel mux [--workspace PATH] [RUN_OPTIONS] [-- CLAUDE_ARGS...]\n  keel run [--isolation vm|vm-v8|v8-sandboxed] [--provenance floor|gate-context] [--cpus N] [--memory GIB] [--reuse-connections] [--record-targets] [--ephemeral-workspace] [--schemas BUNDLE.json] [--keep-alive] [--idle-timeout HOURS] [--allow CAPABILITY] [--policy POLICY.json] [--continue SESSION] [--model MODEL] [--auth api-key|bedrock|openrouter] [--profile scoped --scope RULE|none|--scope-file FILE|--report REPORT [--exclude RULE]] [--model-token-budget N] [--model-cost-budget USD] HARNESS [ARGS...]\n  keel policy compile POLICY.md --output DRAFT.json [--translation RESULT.json]\n  keel policy compile --text TEXT --output DRAFT.json [--translation RESULT.json]\n  keel policy accept DRAFT.json --hash HASH --output POLICY.json\n  keel policy show POLICY.json\n  keel policy diff OLD.json NEW.json\n  keel attach SESSION\n  keel stop SESSION\n  keel recover SESSION | --all\n  keel status SESSION [--audit AUDIT.ndjson]\n  keel audit verify AUDIT.ndjson RUN_KEY_FILE\n  keel report AUDIT.ndjson RUN_KEY_FILE [AUDIT.ndjson RUN_KEY_FILE ...]\n  keel report --axes [SESSION ...]\n  keel report --context [SESSION ...]\n  keel export SESSION [SESSION ...] [--out FILE] [--otlp URL]\n  keel floor show SESSION [--state FLOOR.json]\n  keel floor lift SESSION [RANK]\n\ncapabilities:\n  egress:HOST\n  push:branch\n  push:ref:refs/heads/PATTERN\n  pr:create\n  pr:target:BRANCH\n  github:read-private-issues\n  deny:force-push\n  isolation:v8-sandboxed\n  workspace:public\n  workspace:own\n"
+    "usage:\n  keel setup [--prebuilt RELEASE_DIR]\n  keel setup --install-reaper | --remove-reaper\n  keel init [--set PROVIDER=COMMAND]... [--model PROVIDER=MODEL]... [--region REGION] [--github COMMAND] [--default PROVIDER]\n  keel doctor\n  keel mux [--workspace PATH] [RUN_OPTIONS] [-- CLAUDE_ARGS...]\n  keel run [--isolation vm|vm-v8|v8-sandboxed] [--provenance floor|gate-context] [--cpus N] [--memory GIB] [--reuse-connections] [--record-targets] [--ephemeral-workspace] [--schemas BUNDLE.json] [--keep-alive] [--idle-timeout HOURS] [--allow CAPABILITY] [--policy POLICY.json] [--continue SESSION] [--model MODEL] [--auth api-key|bedrock|openrouter] [--profile scoped --scope RULE|none|--scope-file FILE|--report REPORT [--exclude RULE]] [--model-token-budget N] HARNESS [ARGS...]\n  keel policy compile POLICY.md --output DRAFT.json [--translation RESULT.json]\n  keel policy compile --text TEXT --output DRAFT.json [--translation RESULT.json]\n  keel policy accept DRAFT.json --hash HASH --output POLICY.json\n  keel policy show POLICY.json\n  keel policy diff OLD.json NEW.json\n  keel attach SESSION\n  keel stop SESSION\n  keel recover SESSION | --all\n  keel status SESSION [--audit AUDIT.ndjson]\n  keel audit verify AUDIT.ndjson RUN_KEY_FILE\n  keel report AUDIT.ndjson RUN_KEY_FILE [AUDIT.ndjson RUN_KEY_FILE ...]\n  keel report --axes [SESSION ...]\n  keel report --context [SESSION ...]\n  keel export SESSION [SESSION ...] [--out FILE] [--otlp URL]\n  keel floor show SESSION [--state FLOOR.json]\n  keel floor lift SESSION [RANK]\n\ncapabilities:\n  egress:HOST\n  push:branch\n  push:ref:refs/heads/PATTERN\n  pr:create\n  pr:target:BRANCH\n  github:read-private-issues\n  deny:force-push\n  isolation:v8-sandboxed\n  workspace:public\n  workspace:own\n"
 }
 
 #[cfg(test)]
@@ -4168,32 +4209,18 @@ mod tests {
 
     #[test]
     fn parses_exact_per_run_model_budgets_for_run_and_mux() {
-        let Command::Run(request) = parse_args(args(&[
-            "run",
-            "--model-token-budget",
-            "250000",
-            "--model-cost-budget",
-            "12.345678",
-            "claude",
-        ]))
-        .unwrap() else {
+        let Command::Run(request) =
+            parse_args(args(&["run", "--model-token-budget", "250000", "claude"])).unwrap()
+        else {
             panic!("expected run request");
         };
         assert_eq!(request.model_token_budget, 250_000);
-        assert_eq!(request.model_cost_budget_microusd, 12_345_678);
 
-        let Command::Run(mux) = parse_args(args(&[
-            "mux",
-            "--model-token-budget",
-            "42",
-            "--model-cost-budget",
-            "0.000001",
-        ]))
-        .unwrap() else {
+        let Command::Run(mux) = parse_args(args(&["mux", "--model-token-budget", "42"])).unwrap()
+        else {
             panic!("expected mux run request");
         };
         assert_eq!(mux.model_token_budget, 42);
-        assert_eq!(mux.model_cost_budget_microusd, 1);
     }
 
     #[test]
@@ -4204,40 +4231,12 @@ mod tests {
                 "accepted token budget {value:?}"
             );
         }
-        for value in [
-            "",
-            "0",
-            "0.000000",
-            ".5",
-            "1.",
-            "-1",
-            "$10",
-            "1e2",
-            "1.0000001",
-            "18446744073710",
-        ] {
-            assert!(
-                parse_args(args(&["run", "--model-cost-budget", value, "claude"])).is_err(),
-                "accepted cost budget {value:?}"
-            );
-        }
         assert!(
             parse_args(args(&[
                 "run",
                 "--model-token-budget",
                 "1",
                 "--model-token-budget",
-                "2",
-                "claude",
-            ]))
-            .is_err()
-        );
-        assert!(
-            parse_args(args(&[
-                "run",
-                "--model-cost-budget",
-                "1",
-                "--model-cost-budget",
                 "2",
                 "claude",
             ]))
@@ -4379,6 +4378,122 @@ mod tests {
     }
 
     #[test]
+    fn every_registry_trigger_names_a_known_registry() {
+        for (name, files) in super::REGISTRY_TRIGGERS {
+            assert!(
+                keel_provenance::registry::registry(name).is_some(),
+                "{name} is not in REGISTRIES"
+            );
+            assert!(!files.is_empty());
+        }
+    }
+
+    #[test]
+    fn manifests_derive_registry_egress() {
+        let root = scratch_dir("derived-manifest-egress");
+        fs::write(root.join("requirements.txt"), "pyyaml==5.4\n").unwrap();
+        fs::write(root.join("go.mod"), "module x\n").unwrap();
+        fs::write(root.join("App.csproj"), "<Project/>").unwrap();
+        fs::create_dir(root.join("pom.xml")).unwrap();
+        let Command::Run(mut request) = parse_args(args(&["run", "claude"])).unwrap() else {
+            panic!("run request");
+        };
+        super::derive_workspace_egress(&mut request, &root);
+        for host in [
+            "pypi.org",
+            "files.pythonhosted.org",
+            "proxy.golang.org",
+            "sum.golang.org",
+            "api.nuget.org",
+        ] {
+            assert!(request.allow.contains(&format!("egress:{host}")), "{host}");
+        }
+        // A directory named like a manifest is not one.
+        assert!(!request.allow.contains(&"egress:repo1.maven.org".to_owned()));
+        assert!(
+            !request
+                .allow
+                .contains(&"egress:registry.npmjs.org".to_owned())
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manifests_in_subdirectories_derive_registry_egress() {
+        let root = scratch_dir("derived-nested-egress");
+        let nested = |path: &str, body: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        };
+        nested("services/api/go.mod", "module api\n");
+        nested("apps/web/package.json", "{}");
+        nested("a/b/c/d/Gemfile", "");
+        // Too deep, inside skipped directories, or behind a symlink.
+        nested("a/b/c/d/e/pom.xml", "<project/>");
+        nested("apps/web/node_modules/left-pad/composer.json", "{}");
+        nested(".github/actions/mix.exs", "");
+        nested(
+            "tools/target/CACHEDIR.TAG",
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        );
+        nested("tools/target/requirements.txt", "");
+        // A project that keeps its code in `target/` is still read.
+        nested("target/pom.xml", "<project/>");
+        nested("vendor/lib/Cargo.toml", "");
+        let elsewhere = scratch_dir("derived-nested-elsewhere");
+        fs::write(elsewhere.join("Cargo.toml"), "").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("linked")).unwrap();
+        let Command::Run(mut request) = parse_args(args(&["run", "claude"])).unwrap() else {
+            panic!("run request");
+        };
+        super::derive_workspace_egress(&mut request, &root);
+        for host in [
+            "proxy.golang.org",
+            "registry.npmjs.org",
+            "rubygems.org",
+            "repo1.maven.org",
+        ] {
+            assert!(request.allow.contains(&format!("egress:{host}")), "{host}");
+        }
+        for host in ["repo.packagist.org", "repo.hex.pm", "pypi.org", "crates.io"] {
+            assert!(!request.allow.contains(&format!("egress:{host}")), "{host}");
+        }
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(elsewhere).unwrap();
+    }
+
+    #[test]
+    fn registry_capability_expands_to_its_hosts() {
+        let Command::Run(request) = parse_args(args(&[
+            "run",
+            "--allow",
+            "registry:pypi",
+            "--allow",
+            "egress:api.osv.dev",
+            "claude",
+        ]))
+        .unwrap() else {
+            panic!("run request");
+        };
+        assert_eq!(
+            request.allow,
+            [
+                "egress:api.osv.dev",
+                "egress:files.pythonhosted.org",
+                "egress:pypi.org",
+            ]
+        );
+        let error = parse_args(args(&["run", "--allow", "registry:cpan", "claude"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown registry `cpan`") && error.contains("pypi"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn lockfiles_derive_reviewable_registry_egress() {
         let root = scratch_dir("derived-egress");
         fs::write(root.join("Cargo.lock"), "").unwrap();
@@ -4433,10 +4548,6 @@ mod tests {
         assert_eq!(
             request.model_token_budget,
             super::DEFAULT_MODEL_TOKEN_BUDGET
-        );
-        assert_eq!(
-            request.model_cost_budget_microusd,
-            super::DEFAULT_MODEL_COST_BUDGET_MICROUSD
         );
     }
 

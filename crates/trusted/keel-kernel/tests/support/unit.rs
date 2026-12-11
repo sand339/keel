@@ -2104,10 +2104,8 @@ fn exhausted_model_budget_is_audited_before_upstream_bytes() {
             observed_method: "POST",
             observed_path: "/v1/messages",
             model_budget: Some(ModelBudgetRequest {
-                input_tokens_upper_bound: 1_000_001,
+                input_tokens_upper_bound: 20_000_001,
                 max_output_tokens: 1,
-                input_microusd_per_token: 1,
-                output_microusd_per_token: 1,
             }),
         }),
     )
@@ -2172,9 +2170,14 @@ fn task_envelope_classifies_pushes_prs_and_egress() {
     let mut intent = keel_provenance::IntentFlags {
         allow_push_branch: true,
         allow_pr_create: true,
-        allowed_egress_hosts: ["crates.io".to_owned(), "api.anthropic.com".to_owned()]
-            .into_iter()
-            .collect(),
+        allowed_egress_hosts: [
+            "crates.io".to_owned(),
+            "api.anthropic.com".to_owned(),
+            "repo1.maven.org".to_owned(),
+            "sum.golang.org".to_owned(),
+        ]
+        .into_iter()
+        .collect(),
         ..keel_provenance::IntentFlags::default()
     };
     let verdict = |asserted: &Asserted, intent: &keel_provenance::IntentFlags| {
@@ -2247,6 +2250,17 @@ fn task_envelope_classifies_pushes_prs_and_egress() {
         verdict(&egress("crates.io", "PUT"), &intent),
         IntentVerdict::Outside("registry-write")
     );
+    // D108: every host in the shared registry table is held to reads.
+    for host in ["repo1.maven.org", "sum.golang.org"] {
+        assert_eq!(
+            verdict(&egress(host, "GET"), &intent),
+            IntentVerdict::Inside
+        );
+        assert_eq!(
+            verdict(&egress(host, "POST"), &intent),
+            IntentVerdict::Outside("registry-write")
+        );
+    }
     assert_eq!(
         verdict(&egress("api.anthropic.com", "POST"), &intent),
         IntentVerdict::Inside

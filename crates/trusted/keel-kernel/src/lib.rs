@@ -602,6 +602,16 @@ impl PayloadPolicy {
         }
     }
 
+    /// Whether `repository`, a smart-HTTP path such as `/owner/name` or
+    /// `/owner/name.git`, on `host` is the workspace's own origin.
+    #[must_use]
+    pub fn is_own_repository(&self, host: &str, repository: &str) -> bool {
+        let prefix = format!("{repository}/");
+        self.private_sinks
+            .iter()
+            .any(|(sink, cleared)| sink == host && *cleared == prefix)
+    }
+
     /// Judges one decrypted request. The model endpoint receives the full
     /// context by design, so it is cleared for everything and not scanned.
     #[must_use]
@@ -1931,7 +1941,8 @@ impl SessionState {
                 self.facts.record_write(path, created, unix_time_ms());
             }
             (ActionClass::Egress, Target::Network { host, .. }) => {
-                self.facts.record_host(host, is_registry_host(host));
+                self.facts
+                    .record_host(host, keel_provenance::registry::is_registry_host(host));
             }
             (
                 ActionClass::LiftFloor,
@@ -2805,6 +2816,12 @@ fn push_origin_violation(action: &Action, violations: &mut Vec<Violation>) {
 
 /// Matches an action against the operator-admitted task envelope.
 /// Whether a scoped run's admitted scope covers `host:port`.
+/// Whether `host` is one DNS label, which no public name is. IPv6 literals
+/// are left to the connector's address checks.
+fn is_single_label(host: &str) -> bool {
+    !host.contains('.') && !host.contains(':')
+}
+
 fn in_scope(intent: &IntentFlags, host: &str, port: u16) -> bool {
     intent
         .scope
@@ -2858,7 +2875,7 @@ fn intent_verdict(asserted: &Asserted, intent: &IntentFlags) -> IntentVerdict {
             } else if !intent.allowed_egress_hosts.contains(host) && !in_scope(intent, host, *port)
             {
                 IntentVerdict::Outside("egress-host")
-            } else if is_registry_host(host)
+            } else if keel_provenance::registry::is_registry_host(host)
                 && !matches!(method.as_str(), "GET" | "HEAD" | "TLS" | "CONNECT" | "HTTP")
             {
                 // Lockfile-derived registry hosts admit reads. Publishing is a
@@ -2901,20 +2918,6 @@ fn pr_target_outside(detail: &str, intent: &IntentFlags) -> bool {
         .ok()
         .and_then(|detail| detail.get("base")?.as_str().map(str::to_owned));
     !intent.pr_targets.is_empty() && !base.is_some_and(|base| intent.pr_targets.contains(&base))
-}
-
-fn is_registry_host(host: &str) -> bool {
-    matches!(
-        host,
-        "crates.io"
-            | "index.crates.io"
-            | "static.crates.io"
-            | "registry.npmjs.org"
-            | "pypi.org"
-            | "files.pythonhosted.org"
-            | "rubygems.org"
-            | "proxy.golang.org"
-    )
 }
 
 fn inherently_gated(action: &Action) -> bool {
@@ -3242,6 +3245,10 @@ impl fmt::Display for KernelError {
 
 impl Error for KernelError {}
 
+/// The start of the error a model request gets when the run's token ceiling
+/// is spent. The TLS proxy matches it to tell the harness why it was refused.
+pub const MODEL_BUDGET_EXHAUSTED: &str = "this run's model token budget is exhausted";
+
 /// Private broker protocol marker for inspected egress connections.
 pub const EGRESS_BROKER_MAGIC: &[u8] = b"KEEL-EGRESS-V2\0";
 /// Private broker protocol marker for assessed Git pushes.
@@ -3334,48 +3341,48 @@ pub const EXTERNAL_DENIED: u8 = b'D';
 /// Kernel-broker response: an external action was authorized and audited.
 pub const EXTERNAL_ALLOWED: u8 = b'A';
 
-/// Kernel-owned ceilings for cumulative model use in one run.
+/// The kernel-owned ceiling on cumulative model tokens in one run (PLAN D104).
+///
+/// Tokens are what Keel observes in the provider's own usage report, so the
+/// ceiling needs no price table. Dollar limits belong to the provider account.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModelBudgetLimits {
     /// Maximum input plus output tokens.
     pub token_limit: u64,
-    /// Maximum cost in millionths of one US dollar.
-    pub cost_limit_microusd: u64,
 }
 
 impl Default for ModelBudgetLimits {
     fn default() -> Self {
+        // A coding harness resends its context on every call, so one task
+        // uses about a million tokens (PLAN D104).
         Self {
-            token_limit: 1_000_000,
-            cost_limit_microusd: 20_000_000,
+            token_limit: 20_000_000,
         }
     }
 }
 
 impl ModelBudgetLimits {
-    /// Rejects ceilings that cannot admit any model request.
+    /// Rejects a ceiling that cannot admit any model request.
     /// # Errors
-    /// Returns an error when either ceiling is zero.
+    /// Returns an error when the ceiling is zero.
     pub fn validate(self) -> Result<Self, String> {
-        if self.token_limit == 0 || self.cost_limit_microusd == 0 {
-            Err("model token and cost budgets must be greater than zero".to_owned())
+        if self.token_limit == 0 {
+            Err("the model token budget must be greater than zero".to_owned())
         } else {
             Ok(self)
         }
     }
 }
 
-/// Conservative model resource reservation derived inside trusted TLS custody.
+/// What trusted TLS custody derives from one model request before it is sent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelBudgetRequest {
-    /// Upper bound on request input tokens.
+    /// Upper bound on request input tokens; held against the ceiling while the
+    /// request is in flight.
     pub input_tokens_upper_bound: u64,
-    /// API `max_tokens` output ceiling.
+    /// API `max_tokens` output ceiling; charged, with the input bound, only
+    /// when a sent request's usage cannot be recovered.
     pub max_output_tokens: u64,
-    /// Pinned input price in micro-US-dollars per token.
-    pub input_microusd_per_token: u64,
-    /// Pinned output price in micro-US-dollars per token.
-    pub output_microusd_per_token: u64,
 }
 
 /// Trusted token usage parsed from one model response.
@@ -3392,14 +3399,10 @@ pub struct ModelUsage {
 pub struct ModelUsageEvent {
     /// Kernel action that authorized the model request.
     pub action_id: u64,
-    /// Tokens reserved before sending.
+    /// Tokens held before sending: the input estimate.
     pub reserved_tokens: u64,
-    /// Conservative cost reserved before sending.
-    pub reserved_cost_microusd: u64,
     /// Tokens reported by the trusted response parser.
     pub actual_tokens: u64,
-    /// Cost computed from trusted usage and the pinned tariff.
-    pub actual_cost_microusd: u64,
 }
 
 /// What releasing one run resource established.
@@ -3525,7 +3528,7 @@ pub enum ModelReservationResolution {
     CommittedConservative,
     /// The response ended early after the provider stated its usage so far.
     /// Carries a trusted upper bound: exact input, and output delivered plus a
-    /// margin. The charge never exceeds the reservation.
+    /// margin. The charge never exceeds the conservative bound.
     CommittedObserved(ModelUsage),
 }
 
@@ -3534,13 +3537,14 @@ pub enum ModelReservationResolution {
 pub enum ModelReservationOutcome {
     /// The upstream send was never attempted and the reservation was returned.
     ReleasedUnsent,
-    /// Trusted usage fit inside the conservative reservation.
+    /// Trusted usage fit inside the conservative bound.
     SettledActual,
     /// Exact usage was unavailable after a possible upstream send.
     CommittedConservative,
     /// An interrupted response was charged a trusted upper bound on its usage.
     CommittedObserved,
-    /// Trusted usage exceeded at least one conservative reservation ceiling.
+    /// Trusted usage exceeded the conservative bound of input estimate plus
+    /// `max_tokens`.
     Overrun,
 }
 
@@ -3567,14 +3571,11 @@ pub struct ModelReservationEvent {
     pub action_id: u64,
     /// Terminal accounting outcome.
     pub outcome: ModelReservationOutcome,
-    /// Tokens reserved before any upstream send.
+    /// Tokens held before any upstream send: the input estimate.
     pub reserved_tokens: u64,
-    /// Conservative cost reserved before any upstream send.
-    pub reserved_cost_microusd: u64,
-    /// Trusted provider token usage when it was recovered.
+    /// Tokens charged: trusted provider usage when it was recovered, or the
+    /// conservative bound when it was not.
     pub actual_tokens: Option<u64>,
-    /// Trusted provider cost when it was recovered.
-    pub actual_cost_microusd: Option<u64>,
 }
 
 /// A claim, made outside the kernel, about what became of an authorized
@@ -4424,7 +4425,7 @@ impl Policy for BrokerPolicy {
                 if self.model_budget_denied {
                     violations.push(Violation::new(
                         "kernel:model-budget",
-                        "model budget metadata is missing or its token or cost ceiling is exhausted",
+                        "model budget metadata is missing or its token ceiling is exhausted",
                     ));
                 }
                 Ok(violations)
@@ -4701,17 +4702,19 @@ impl Executor<()> for EgressPermitExecutor {
 
 struct ModelBudget {
     limits: ModelBudgetLimits,
+    /// Settled tokens, plus the input estimate of every request in flight.
     charged_tokens: u64,
-    charged_cost_microusd: u64,
     next_reservation_id: u64,
     reservations: BTreeMap<ModelReservationId, ModelReservation>,
 }
 
 struct ModelReservation {
     action_id: u64,
-    request: ModelBudgetRequest,
+    /// The input estimate, held while the request is in flight.
     tokens: u64,
-    cost_microusd: u64,
+    /// The input estimate plus `max_tokens`: what a sent request is charged
+    /// when its usage cannot be recovered.
+    conservative_tokens: u64,
     state: ModelReservationState,
 }
 
@@ -4725,52 +4728,33 @@ enum ModelReservationState {
 struct PlannedModelResolution {
     event: ModelReservationEvent,
     charged_tokens: u64,
-    charged_cost_microusd: u64,
 }
 
+/// A run's model token ledger (PLAN D104). A request holds only its input
+/// estimate while it is in flight and is charged its trusted usage when it
+/// settles, so the ceiling is exact for settled use and can be exceeded by
+/// at most the output of the requests in flight. Nothing is reserved for
+/// output that may never be produced.
 impl ModelBudget {
     fn new(limits: ModelBudgetLimits) -> Self {
         Self {
             limits,
             charged_tokens: 0,
-            charged_cost_microusd: 0,
             next_reservation_id: 1,
             reservations: BTreeMap::new(),
         }
     }
 
-    fn reservation_charge(request: &ModelBudgetRequest) -> Result<(u64, u64), String> {
-        let tokens = request
-            .input_tokens_upper_bound
-            .checked_add(request.max_output_tokens)
-            .ok_or_else(|| "model token reservation overflowed".to_owned())?;
-        let cost_microusd = request
-            .input_tokens_upper_bound
-            .checked_mul(request.input_microusd_per_token)
-            .and_then(|input| {
-                request
-                    .max_output_tokens
-                    .checked_mul(request.output_microusd_per_token)
-                    .and_then(|output| input.checked_add(output))
-            })
-            .ok_or_else(|| "model cost reservation overflowed".to_owned())?;
-        Ok((tokens, cost_microusd))
-    }
-
     fn can_reserve(&self, request: &ModelBudgetRequest) -> Result<(), String> {
-        let (tokens, cost_microusd) = Self::reservation_charge(request)?;
         let charged_tokens = self
             .charged_tokens
-            .checked_add(tokens)
+            .checked_add(request.input_tokens_upper_bound)
             .ok_or_else(|| "model token budget overflowed".to_owned())?;
-        let charged_cost = self
-            .charged_cost_microusd
-            .checked_add(cost_microusd)
-            .ok_or_else(|| "model cost budget overflowed".to_owned())?;
-        if charged_tokens > self.limits.token_limit
-            || charged_cost > self.limits.cost_limit_microusd
-        {
-            return Err("model token or cost budget is exhausted".to_owned());
+        if charged_tokens > self.limits.token_limit {
+            return Err(format!(
+                "{MODEL_BUDGET_EXHAUSTED}: {} of {} tokens used",
+                self.charged_tokens, self.limits.token_limit
+            ));
         }
         Ok(())
     }
@@ -4778,32 +4762,25 @@ impl ModelBudget {
     fn reserve(
         &mut self,
         action_id: u64,
-        request: ModelBudgetRequest,
+        request: &ModelBudgetRequest,
     ) -> Result<ModelReservationId, String> {
-        self.can_reserve(&request)?;
-        let (tokens, cost_microusd) = Self::reservation_charge(&request)?;
-        let charged_tokens = self
-            .charged_tokens
-            .checked_add(tokens)
-            .ok_or_else(|| "model token budget overflowed".to_owned())?;
-        let charged_cost_microusd = self
-            .charged_cost_microusd
-            .checked_add(cost_microusd)
-            .ok_or_else(|| "model cost budget overflowed".to_owned())?;
+        self.can_reserve(request)?;
+        let conservative_tokens = request
+            .input_tokens_upper_bound
+            .checked_add(request.max_output_tokens)
+            .ok_or_else(|| "model token reservation overflowed".to_owned())?;
         let reservation_id = ModelReservationId(self.next_reservation_id);
         self.next_reservation_id = self
             .next_reservation_id
             .checked_add(1)
             .ok_or_else(|| "model reservation identifier overflowed".to_owned())?;
-        self.charged_tokens = charged_tokens;
-        self.charged_cost_microusd = charged_cost_microusd;
+        self.charged_tokens += request.input_tokens_upper_bound;
         self.reservations.insert(
             reservation_id,
             ModelReservation {
                 action_id,
-                request,
-                tokens,
-                cost_microusd,
+                tokens: request.input_tokens_upper_bound,
+                conservative_tokens,
                 state: ModelReservationState::AuthorizedUnsent,
             },
         );
@@ -4848,11 +4825,9 @@ impl ModelBudget {
             .expect("planned model reservation must still exist");
         reservation.state = ModelReservationState::Terminal(planned.event.outcome);
         self.charged_tokens = planned.charged_tokens;
-        self.charged_cost_microusd = planned.charged_cost_microusd;
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn plan_resolution(
         &self,
         reservation_id: ModelReservationId,
@@ -4868,109 +4843,59 @@ impl ModelBudget {
                 outcome.as_str()
             ));
         }
-
-        let (outcome, actual_tokens, actual_cost_microusd, charged_tokens, charged_cost) =
-            match resolution {
-                ModelReservationResolution::ReleasedUnsent => {
-                    if reservation.state != ModelReservationState::AuthorizedUnsent {
-                        return Err(
-                            "a model reservation cannot be released after a send attempt"
-                                .to_owned(),
-                        );
-                    }
-                    (
-                        ModelReservationOutcome::ReleasedUnsent,
-                        None,
-                        None,
-                        self.charged_tokens
-                            .checked_sub(reservation.tokens)
-                            .ok_or_else(|| "model token accounting underflowed".to_owned())?,
-                        self.charged_cost_microusd
-                            .checked_sub(reservation.cost_microusd)
-                            .ok_or_else(|| "model cost accounting underflowed".to_owned())?,
-                    )
+        let (outcome, charge) = match resolution {
+            ModelReservationResolution::ReleasedUnsent => {
+                if reservation.state != ModelReservationState::AuthorizedUnsent {
+                    return Err(
+                        "a model reservation cannot be released after a send attempt".to_owned(),
+                    );
                 }
-                ModelReservationResolution::CommittedConservative => (
-                    ModelReservationOutcome::CommittedConservative,
-                    None,
-                    None,
-                    self.charged_tokens,
-                    self.charged_cost_microusd,
-                ),
-                ModelReservationResolution::SettledActual(usage)
-                | ModelReservationResolution::CommittedObserved(usage) => {
-                    let observed =
-                        matches!(resolution, ModelReservationResolution::CommittedObserved(_));
-                    if reservation.state != ModelReservationState::SendAttempted {
-                        return Err(
-                            "model usage cannot settle before an upstream send attempt".to_owned()
-                        );
-                    }
-                    let actual_tokens = usage
-                        .input_tokens
-                        .checked_add(usage.output_tokens)
-                        .ok_or_else(|| "model usage token count overflowed".to_owned())?;
-                    let actual_cost = usage
-                        .input_tokens
-                        .checked_mul(reservation.request.input_microusd_per_token)
-                        .and_then(|input| {
-                            usage
-                                .output_tokens
-                                .checked_mul(reservation.request.output_microusd_per_token)
-                                .and_then(|output| input.checked_add(output))
-                        })
-                        .ok_or_else(|| "model usage cost overflowed".to_owned())?;
-                    // A bound for an interrupted response cannot exceed what
-                    // was reserved for the complete one.
-                    let (actual_tokens, actual_cost) = if observed {
-                        (
-                            actual_tokens.min(reservation.tokens),
-                            actual_cost.min(reservation.cost_microusd),
-                        )
-                    } else {
-                        (actual_tokens, actual_cost)
-                    };
-                    let charged_tokens = self
-                        .charged_tokens
-                        .checked_sub(reservation.tokens)
-                        .and_then(|charged| charged.checked_add(actual_tokens))
-                        .ok_or_else(|| "model token accounting overflowed".to_owned())?;
-                    let charged_cost = self
-                        .charged_cost_microusd
-                        .checked_sub(reservation.cost_microusd)
-                        .and_then(|charged| charged.checked_add(actual_cost))
-                        .ok_or_else(|| "model cost accounting overflowed".to_owned())?;
-                    let outcome = if observed {
-                        ModelReservationOutcome::CommittedObserved
-                    } else if actual_tokens > reservation.tokens
-                        || actual_cost > reservation.cost_microusd
-                    {
-                        ModelReservationOutcome::Overrun
-                    } else {
-                        ModelReservationOutcome::SettledActual
-                    };
-                    (
-                        outcome,
-                        Some(actual_tokens),
-                        Some(actual_cost),
-                        charged_tokens,
-                        charged_cost,
-                    )
+                (ModelReservationOutcome::ReleasedUnsent, None)
+            }
+            // A request that may have been billed, with no usage to show for it,
+            // is charged as if it produced its full `max_tokens`: a reset is
+            // never free model use.
+            ModelReservationResolution::CommittedConservative => (
+                ModelReservationOutcome::CommittedConservative,
+                Some(reservation.conservative_tokens),
+            ),
+            ModelReservationResolution::SettledActual(usage)
+            | ModelReservationResolution::CommittedObserved(usage) => {
+                if reservation.state != ModelReservationState::SendAttempted {
+                    return Err(
+                        "model usage cannot settle before an upstream send attempt".to_owned()
+                    );
                 }
-            };
-
+                let actual = usage
+                    .input_tokens
+                    .checked_add(usage.output_tokens)
+                    .ok_or_else(|| "model usage token count overflowed".to_owned())?;
+                if matches!(resolution, ModelReservationResolution::CommittedObserved(_)) {
+                    (
+                        ModelReservationOutcome::CommittedObserved,
+                        Some(actual.min(reservation.conservative_tokens)),
+                    )
+                } else if actual > reservation.conservative_tokens {
+                    (ModelReservationOutcome::Overrun, Some(actual))
+                } else {
+                    (ModelReservationOutcome::SettledActual, Some(actual))
+                }
+            }
+        };
+        let charged_tokens = self
+            .charged_tokens
+            .checked_sub(reservation.tokens)
+            .and_then(|charged| charged.checked_add(charge.unwrap_or(0)))
+            .ok_or_else(|| "model token accounting overflowed".to_owned())?;
         Ok(PlannedModelResolution {
             event: ModelReservationEvent {
                 reservation_id,
                 action_id: reservation.action_id,
                 outcome,
                 reserved_tokens: reservation.tokens,
-                reserved_cost_microusd: reservation.cost_microusd,
-                actual_tokens,
-                actual_cost_microusd,
+                actual_tokens: charge,
             },
             charged_tokens,
-            charged_cost_microusd: charged_cost,
         })
     }
 
@@ -5450,10 +5375,7 @@ impl BrokerState {
             EnforcementBoundary {
                 name: "model-budget",
                 state: EnforcementState::Active,
-                detail: format!(
-                    "tokens={} microusd={}",
-                    limits.token_limit, limits.cost_limit_microusd
-                ),
+                detail: format!("tokens={}", limits.token_limit),
             },
         ]
     }
@@ -5575,11 +5497,22 @@ impl BrokerState {
                 &authorization_target.host,
                 authorization_target.port,
             );
-        if structurally_denied || out_of_scope {
+        // A dotless name the operator did not admit is not a public DNS name,
+        // so asking about it is a prompt nobody can usefully answer: an agent's
+        // unquoted glob turns file names into hosts (D107).
+        let unaddressable = !self
+            .kernel
+            .policy
+            .allowed_hosts
+            .contains(&authorization_target.host)
+            && is_single_label(&authorization_target.host);
+        if structurally_denied || out_of_scope || unaddressable {
             let rule = if structurally_denied {
                 "kernel:forbidden-network"
-            } else {
+            } else if out_of_scope {
                 "kernel:out-of-scope"
+            } else {
+                "kernel:single-label-host"
             };
             let _ =
                 self.kernel
@@ -5769,10 +5702,15 @@ impl BrokerState {
             &mut self.audit,
         );
         self.set_http_policy_facts(&HttpContext::default());
-        let processed = processed.map_err(|error| error.to_string())?;
+        // A model request refused by the budget reports the budget's reason,
+        // not the generic denial, so the proxy can tell the harness to stop.
+        let processed = processed.map_err(|error| match &context.model_request {
+            Err(reason) => reason.clone(),
+            Ok(_) => error.to_string(),
+        })?;
         let request = context.model_request?;
         let model_reservation = match request
-            .map(|request| self.model_budget.reserve(processed.action_id, request))
+            .map(|request| self.model_budget.reserve(processed.action_id, &request))
             .transpose()
         {
             Ok(reservation) => reservation,
@@ -6247,21 +6185,33 @@ impl BrokerState {
     }
 
     /// Whether this response is a smart-HTTP push exchange with a remote this
-    /// session already authorized a push to.
+    /// session already authorized a push to, or the receive-pack ref
+    /// advertisement of the workspace's own origin. Git fetches that
+    /// advertisement before the push it is about to propose, so ranking it as
+    /// fetched content made every push to the origin gate itself (PLAN D106).
+    /// It lists the origin's refs and nothing the harness asked to read.
     fn is_push_report(&self, host: &str, method: &str, path: &str) -> bool {
-        let path = path.split('?').next().unwrap_or(path);
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let Some((repository, endpoint)) = ["/git-receive-pack", "/info/refs"]
             .into_iter()
             .find_map(|endpoint| path.strip_suffix(endpoint).map(|left| (left, endpoint)))
         else {
             return false;
         };
-        matches!(
-            (method, endpoint),
-            ("POST", "/git-receive-pack") | ("GET", "/info/refs")
-        ) && self
-            .pushed_remotes
-            .contains(&(host.to_owned(), repository.to_owned()))
+        let own_advertisement = method == "GET"
+            && endpoint == "/info/refs"
+            && query == "service=git-receive-pack"
+            && self
+                .payload
+                .as_ref()
+                .is_some_and(|payload| payload.is_own_repository(host, repository));
+        own_advertisement
+            || (matches!(
+                (method, endpoint),
+                ("POST", "/git-receive-pack") | ("GET", "/info/refs")
+            ) && self
+                .pushed_remotes
+                .contains(&(host.to_owned(), repository.to_owned())))
     }
 }
 
@@ -6494,9 +6444,6 @@ struct BrokerRequestAuthorizer {
     extractor: bool,
 }
 
-/// How long a model request waits for in-flight reservations to settle.
-const MODEL_BUDGET_WAIT: Duration = Duration::from_secs(30);
-
 impl BrokerRequestAuthorizer {
     fn record_ranked_response(&mut self, pinned_sha512: Option<[u8; 64]>) -> Result<(), String> {
         if self.cancelled.load(Ordering::Acquire) {
@@ -6552,28 +6499,6 @@ impl BrokerRequestAuthorizer {
                 return Err("an extraction model call must follow its fetch".to_owned());
             }
             thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Waits, outside the state lock, while this request would fit once the
-    /// reservations already in flight settle. A harness sends small helper
-    /// requests beside its main one; refusing the main request only because a
-    /// helper had not settled yet surfaced as a spurious API error. A request
-    /// that cannot fit even after every reservation settles is not delayed,
-    /// and the authorization that follows still enforces the ceiling.
-    fn await_model_budget(&self, request: &ModelBudgetRequest) {
-        let deadline = Instant::now() + MODEL_BUDGET_WAIT;
-        while Instant::now() < deadline && !self.cancelled.load(Ordering::Acquire) {
-            let Ok(state) = self.state.lock() else {
-                return;
-            };
-            if state.model_budget.can_reserve(request).is_ok()
-                || state.model_budget.unresolved_ids().is_empty()
-            {
-                return;
-            }
-            drop(state);
-            thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -6690,9 +6615,6 @@ impl EgressRequestAuthorizer for BrokerRequestAuthorizer {
         }
         if self.extractor {
             self.bind_extraction_request(method, path)?;
-        }
-        if let Some(request) = &model_budget {
-            self.await_model_budget(request);
         }
         let target = &self.target;
         let flow = std::mem::replace(&mut self.flow, FlowVerdict::NotChecked);

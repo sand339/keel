@@ -1,17 +1,17 @@
 # Pinned artifacts
 
 `keel setup` downloads and builds everything Keel runs. This page lists every
-external artifact, where it comes from, how it is pinned, and how to update
-it. Nothing here is redistributed in this repository: each user's setup
-fetches it from the original source.
+external artifact, its source, how it is pinned, and how to update it. This
+repository redistributes none of these artifacts. Each user's setup fetches
+them from the original source.
 
 ## Checksum-pinned downloads
 
 Each script downloads into `.phase0/`, `.phase1/` (aarch64 guest),
 `.phase1-x86_64/` (x86_64 guest), or, for the Linux runtime,
-`target/downloads/`; refuses a file whose SHA-256 differs from the pinned
-value; and reuses a verified file on later runs. `KEEL_GUEST_ARCH` selects the
-guest architecture; it defaults to the build host's.
+`target/downloads/`. It refuses a file whose SHA-256 differs from the pinned
+value, and it reuses a verified file on later runs. `KEEL_GUEST_ARCH` selects the
+guest architecture and defaults to the architecture of the build host.
 
 | Artifact | Version | Source | Pinned in |
 |---|---|---|---|
@@ -27,8 +27,8 @@ guest architecture; it defaults to the build host's.
 
 ## Digest-pinned build images
 
-The guest image is assembled in Docker containers pinned by image digest.
-Docker only builds the image. It is not the isolation boundary at run time.
+The guest image is assembled in Docker containers that are pinned by image digest.
+Docker is a build tool here. It is not the runtime isolation boundary.
 
 | Image | Pinned in |
 |---|---|
@@ -37,67 +37,68 @@ Docker only builds the image. It is not the isolation boundary at run time.
 
 ## Source dependencies
 
-- **Rust crates** are pinned by `Cargo.lock` and built with `--locked`.
+- **Rust crates.** `Cargo.lock` pins them, and the build uses `--locked`.
   `cargo deny check` (configured in `deny.toml`) checks advisories, bans,
   licenses, and sources.
-- **The Rust toolchain** is pinned by `rust-toolchain.toml` (1.97.1).
+- **The Rust toolchain.** `rust-toolchain.toml` pins it (1.97.1).
 
 ## Locked guest packages
 
-Every Alpine package the image build installs is pinned in
+Every Alpine package that the image build installs is pinned in
 [`spikes/guest-packages.lock`](../spikes/guest-packages.lock) (aarch64) and
 [`spikes/guest-packages-x86_64.lock`](../spikes/guest-packages-x86_64.lock)
-(x86_64): repository, name, exact version, and SHA-256, dependencies included.
-Each lock has two sets:
+(x86_64). Each entry has the repository, name, exact version, and SHA-256, and
+the locks include dependencies. Each lock has two sets:
 
-- `rootfs`: the guest root filesystem, from Alpine 3.23 `main` and `community`
-  (Chromium, Node, Python, git, tmux, and the gcc, make, npm, pip, Rust, and Go
-  toolchains);
-- `tools`: what the build adds to the pinned base image to make the squashfs
+- `rootfs` is the guest root filesystem, from Alpine 3.23 `main` and `community`.
+  It holds Chromium, Node, Python, git, tmux, and the gcc, make, npm, pip, Rust,
+  and Go toolchains.
+- `tools` is what the build adds to the pinned base image to make the squashfs
   disk, the stage-1 busybox, and the zstd initramfs.
 
 `spikes/build-phase1-image.sh` downloads each locked file into
-`.phase1/apk-cache/` (`.phase1-x86_64/apk-cache/` for x86_64), refuses one
-whose digest differs, and installs the files offline, so nothing is resolved against Alpine's live index. apk still checks
-each package's Alpine signature. The build then fails unless the installed set
-equals the `rootfs` set exactly.
+`.phase1/apk-cache/` (`.phase1-x86_64/apk-cache/` for x86_64). It refuses a file
+whose digest differs, and it installs the files offline, so the build resolves
+nothing against Alpine's live index. apk still checks each package's Alpine
+signature. The build then fails unless the installed set equals the `rootfs` set
+exactly.
 
-**The guest image is reproducible.** Timestamps in the root disk and the
-initramfs are fixed, the font caches are regenerated against fixed directory
-times, and the initramfs is written in sorted order with fixed inode numbers.
+**The guest image is reproducible.** The root disk and the initramfs have fixed
+timestamps. The build regenerates the font caches against fixed directory
+times, and it writes the initramfs in sorted order with fixed inode numbers.
 Three builds of the same checkout on one machine produced byte-identical
 `keel-phase1-rootfs.squashfs` and `keel-phase1-initramfs.cpio.zst`.
-Limits:
+These limits apply:
 
-- **The guest bridge.** `keel-mcp-guest` is compiled from this checkout in the
-  pinned Rust image and reused while its sources are unchanged. Byte-identical
+- **The guest bridge.** The build compiles `keel-mcp-guest` from this checkout in the
+  pinned Rust image and reuses it while its sources are unchanged. Byte-identical
   output across different machines is expected but not yet verified.
-- **Updates are manual.** Chromium and every other guest package stay at
-  their locked versions until the lock is refreshed, so a setup no longer picks up
-  security fixes on its own.
+- **Updates are deliberate.** Chromium and every other guest package stay at
+  their locked versions until you refresh the lock, so security fixes no
+  longer arrive with each setup.
 - **Alpine prunes old versions.** The CDN keeps only the current version in a
-  branch. A cached file keeps working; a fresh checkout whose lock names a
+  branch. A cached file keeps working. A fresh checkout whose lock names a
   pruned version fails to download, and the fix is to refresh the lock.
 
 Each build still records the SHA-256 of every root filesystem file in
-`.phase1/rootfs.sha256` (or `.phase1-x86_64/rootfs.sha256`), and each run records the image digests in its
-admission manifest (`kernel.run-admitted`).
+`.phase1/rootfs.sha256` (or `.phase1-x86_64/rootfs.sha256`). Each run records the
+image digests in its admission manifest (`kernel.run-admitted`).
 
 To refresh a lock, run `spikes/lock-guest-packages.sh` (with
-`KEEL_GUEST_ARCH=x86_64` for the x86_64 lock), review the diff of the lock
-file (Chromium's version especially), then follow the steps below from step 3.
+`KEEL_GUEST_ARCH=x86_64` for the x86_64 lock). Review the diff of the lock
+file, Chromium's version especially. Then follow the steps below from step 3.
 
 ## Updating a pin
 
 1. Change the version and the expected SHA-256 together in the script named
-   above. Compute the digest from a download you have verified against the
-   project's own release notes or signatures where it publishes them.
+   above. Compute the digest from a download that you verified against the
+   project's own release notes or signatures, where the project publishes them.
 2. For the guest kernel, check the new kernel's configuration as described in
    `spikes/fetch-guest-kernel.sh` (Landlock first in `CONFIG_LSM`, seccomp, and
    the virtio-fs, vsock, block, squashfs, and overlay drivers).
-3. Run `keel setup`, then `keel doctor`, then a VM smoke run (`keel run
+3. Run `keel setup`, then `keel doctor`. Then run a VM smoke run (`keel run
    --isolation vm-v8 v8 docs/examples/v8-smoke.mjs`) and a Claude session.
-4. Record the change in the [decision log](DECISIONS.md) when it changes a security property.
+4. If the change affects a security property, record it in the [decision log](DECISIONS.md).
 
 Alpine removes superseded packages from its CDN, so an old kernel pin
-eventually fails to download with 404. When that happens, update the pin.
+eventually fails to download with a 404. That failure tells you to update the pin.

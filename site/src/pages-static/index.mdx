@@ -1,0 +1,79 @@
+---
+title: Keel
+description: A local security boundary for AI coding agents. Credentials stay on the host, every sensitive action is decided outside the workload, and each run ends with a signed audit chain.
+template: splash
+hero:
+  tagline: A local security boundary for AI coding agents. The agent runs in a microVM with no network device; credentials, approvals, and the audit log stay outside it.
+  actions:
+    - text: Install and run
+      link: /keel/overview/#quick-start
+      icon: right-arrow
+    - text: Threat model
+      link: /keel/threat-model/
+      variant: minimal
+    - text: Source
+      link: https://github.com/sand339/keel
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Keel is a research prototype. It runs on Apple silicon macOS and on Ubuntu
+Linux with KVM, and it is not yet production ready.
+
+An agent can read an untrusted file or web page and then act with the
+authority of the person who launched it. Keel treats the model, its harness,
+the repository, tool output, and network content as potentially hostile, and
+places sensitive actions behind a small trusted kernel.
+
+<CardGrid>
+	<Card title="Credentials never enter the guest" icon="seti:lock">
+		The workload holds a sentinel. The trusted proxy swaps it for the real
+		credential only on the exact host and path it was bound to.
+	</Card>
+	<Card title="No guest network device" icon="seti:pipeline">
+		Every byte leaves through a brokered relay. Each request is authorized
+		after TLS termination; loopback, link-local, and private destinations are
+		refused before policy.
+	</Card>
+	<Card title="Approvals the agent cannot draw" icon="approve-check">
+		Pushes, unadmitted hosts, and actions below the provenance floor wait on
+		a trusted terminal screen the workload cannot write to or type into.
+	</Card>
+	<Card title="A record you can verify" icon="document">
+		Every run records its admission manifest first and ends with an
+		authenticated, hash-chained, sealed audit log and a teardown receipt.
+	</Card>
+</CardGrid>
+
+## What it is for
+
+- Working in code you don't trust: a stranger's pull request, an unfamiliar
+  dependency, a bug-report repository.
+- Letting an agent read issues and the web while it can push.
+- Installing dependencies without exposing API keys or tokens to install
+  scripts.
+- Reproducing a finding against its target, and nowhere else.
+- Leaving a run unattended, with budgets on spend.
+
+Keel is not meant for CI pipelines, multi-tenant hosting, or agents that
+should act without approvals.
+
+## What it does not do
+
+Keel does not judge whether an action is harmful, stop an operator from
+approving an accurately shown action, or prevent exfiltration through
+permitted output. A compromised host, hypervisor, or trusted dependency is
+out of scope. The [threat model](/keel/threat-model/) states each limit, and
+the [security review](/keel/security-review/) lists what has been found and
+fixed.
+
+## Read next
+
+<CardGrid>
+	<LinkCard title="Overview and quick start" href="/keel/overview/" description="Install a signed release, verify it, and run a first session." />
+	<LinkCard title="Using Keel" href="/keel/usage/" description="Profiles, credentials, approvals, policy, scoped runs, and reports." />
+	<LinkCard title="Architecture" href="/keel/architecture/" description="The trusted kernel, the relays, and the invariants CI enforces." />
+	<LinkCard title="Releases" href="https://github.com/sand339/keel/releases" description="Signed tarballs for macOS and Linux, with release notes." />
+</CardGrid>

@@ -26,7 +26,11 @@ const HASH_DOMAIN: &[u8] = b"keel-policy-v2\0";
 const BUNDLE_HASH_DOMAIN: &[u8] = b"keel-policy-v1\0";
 const TRANSLATOR_SYSTEM: &str = "Translate the policy into Keel's closed policy IR. Never invent \
 a repository, host, rule, or tool. Grants are push:branch, pr:create, \
-github:read-private-issues, egress:EXACT_DNS_HOST, isolation:v8-sandboxed, and deny:force-push. \
+github:read-private-issues, egress:EXACT_DNS_HOST, registry:NAME, isolation:v8-sandboxed, and \
+deny:force-push. registry:NAME admits a named package registry, one of cargo, npm, pypi, go, \
+rubygems, maven, gradle, nuget, packagist, and hex; Keel expands it into that registry's exact \
+read-only hosts. Use it only when the policy names the registry or says the session installs that \
+ecosystem's dependencies. \
 push:ref:refs/heads/PATTERN limits pushes to branches matching PATTERN (a trailing * matches any \
 suffix) and is the only way to admit a default-branch push. pr:target:BRANCH limits pull \
 requests to that base branch and requires pr:create. workspace:public declares that the \
@@ -741,7 +745,9 @@ fn validate_translation(translation: &mut PolicyTranslation) -> Result<(), Compi
         .transpose()?;
     let mut grants = BTreeSet::new();
     for grant in &translation.grants {
-        grants.insert(normalize_capability(grant)?);
+        for grant in crate::expand_registry_grant(grant)? {
+            grants.insert(normalize_capability(&grant)?);
+        }
     }
     translation.grants = grants.into_iter().collect();
     let mut ids = BTreeSet::new();
@@ -1400,6 +1406,7 @@ fn translation_schema() -> String {
             "grants": {"type": "array", "items": {"anyOf": [
                 {"enum": ["push:branch", "pr:create", "github:read-private-issues", "deny:force-push", "isolation:v8-sandboxed", "workspace:public"]},
                 {"type": "string", "pattern": "^egress:[A-Za-z0-9._-]+$"},
+                {"type": "string", "pattern": "^registry:[a-z]+$"},
                 {"type": "string", "pattern": "^(push:ref:refs/heads/|pr:target:)[A-Za-z0-9._/-]+\\*?$"}
             ]}},
             "rules": {"type": "array", "items": {
@@ -1511,6 +1518,26 @@ mod tests {
             blockers: Vec::new(),
             notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_registry_grant_is_stored_as_its_hosts() {
+        let mut source = translation();
+        source.grants.push("registry:npm".to_owned());
+        let artifact = PolicyArtifact::draft("A policy with npm installs.", source, 10).unwrap();
+        let grants = &artifact.translation.grants;
+        assert!(
+            grants.contains(&"egress:registry.npmjs.org".to_owned()),
+            "{grants:?}"
+        );
+        assert!(
+            grants.contains(&"egress:registry.yarnpkg.com".to_owned()),
+            "{grants:?}"
+        );
+        assert!(
+            !grants.iter().any(|grant| grant.starts_with("registry:")),
+            "{grants:?}"
+        );
     }
 
     #[test]
@@ -1739,6 +1766,7 @@ mod tests {
     #[test]
     fn translator_knows_the_exact_branch_grant_semantics() {
         assert!(TRANSLATOR_SYSTEM.contains("ordinary, non-force"));
+        assert!(TRANSLATOR_SYSTEM.contains(crate::REGISTRY_NAMES));
         assert!(TRANSLATOR_SYSTEM.contains("non-default branches"));
         assert!(TRANSLATOR_SYSTEM.contains("do not add a blocker"));
         assert!(TRANSLATOR_SYSTEM.contains("never push the default branch"));

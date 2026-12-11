@@ -1,18 +1,18 @@
-#![doc = "`OpenRouter` runs are priced, pinned, and routed only as admitted."]
+#![doc = "`OpenRouter` runs are pinned and routed only as admitted."]
 
 use keel_secrets::{
-    ConnectionTarget, OPENROUTER_HOST, SystemEgressConnector, openrouter_snapshot,
-    runtime_model_provider, sanitize_model_request, validate_model_tariff,
+    ConnectionTarget, OPENROUTER_HOST, SystemEgressConnector, openrouter_model,
+    runtime_model_provider, sanitize_model_request, validate_model,
 };
 use std::net::{IpAddr, Ipv4Addr};
 
 #[test]
-fn openrouter_runs_are_priced_pinned_and_routed_only_as_admitted() {
+fn openrouter_runs_are_pinned_and_routed_only_as_admitted() {
     // SAFETY: this binary's only test sets the variables before any other
     // thread exists or reads the environment.
     unsafe {
         std::env::set_var("KEEL_MODEL_AUTH", "openrouter");
-        std::env::set_var("KEEL_OPENROUTER_TARIFF", "anthropic/claude-sonnet-4.6=7,17");
+        std::env::set_var("KEEL_OPENROUTER_MODEL", "anthropic/claude-sonnet-4.6");
     }
     let provider = runtime_model_provider().expect("provider");
     assert_eq!(provider.host, OPENROUTER_HOST);
@@ -22,15 +22,14 @@ fn openrouter_runs_are_priced_pinned_and_routed_only_as_admitted() {
     );
     assert_eq!(provider.region, None);
     assert_eq!(
-        openrouter_snapshot(),
-        Some(("anthropic/claude-sonnet-4.6".to_owned(), 7, 17))
+        openrouter_model().as_deref(),
+        Some("anthropic/claude-sonnet-4.6")
     );
-    validate_model_tariff(&provider, "anthropic/claude-sonnet-4.6").expect("pinned model");
-    validate_model_tariff(&provider, "anthropic/claude-sonnet-4.6[1m]")
-        .expect("long-context marker");
+    validate_model(&provider, "anthropic/claude-sonnet-4.6").expect("pinned model");
+    validate_model(&provider, "anthropic/claude-sonnet-4.6[1m]").expect("long-context marker");
     assert!(
-        validate_model_tariff(&provider, "openai/gpt-5").is_err(),
-        "a model outside the snapshot has no price"
+        validate_model(&provider, "openai/gpt-5").is_err(),
+        "a model other than the admitted one is refused"
     );
 
     let target = ConnectionTarget {

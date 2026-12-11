@@ -13,7 +13,7 @@ fn only_approved_providers_may_run_scoped() {
     // thread exists or reads the environment.
     unsafe {
         std::env::set_var("KEEL_MODEL_AUTH", "openrouter");
-        std::env::set_var("KEEL_OPENROUTER_TARIFF", "anthropic/claude-sonnet-4.6=7,17");
+        std::env::set_var("KEEL_OPENROUTER_MODEL", "anthropic/claude-sonnet-4.6");
     }
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)

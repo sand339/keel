@@ -336,17 +336,14 @@ fn git_credential_covers_only_private_receive_pack_negotiation_and_write() {
 }
 
 #[test]
-fn model_preflight_accepts_global_profiles_and_names_unsupported_models() {
+fn model_preflight_does_not_pin_a_bedrock_model() {
     let provider = ModelProvider {
         host: "bedrock-runtime.us-west-2.amazonaws.com".to_owned(),
         sentinel: SystemEgressConnector::BEDROCK_SENTINEL,
         region: Some("us-west-2".to_owned()),
     };
-    validate_model_tariff(&provider, "global.anthropic.claude-sonnet-5-5").expect("global profile");
-    let error = validate_model_tariff(&provider, "global.other-vendor.model")
-        .expect_err("unpriced model must fail before boot");
-    assert!(error.contains("no pinned budget tariff"));
-    assert!(error.contains("global.other-vendor.model"));
+    validate_model(&provider, "global.anthropic.claude-sonnet-5-5").expect("global profile");
+    validate_model(&provider, "us.anthropic.claude-fable-5-2").expect("any named model");
 }
 
 #[test]

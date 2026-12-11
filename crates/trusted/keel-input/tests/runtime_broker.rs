@@ -180,22 +180,22 @@ fn untrusted_model_budget_can_narrow_but_elevation_requires_admission() {
     };
 
     let narrowed = parse(
-        r#"{"session_id":"narrow","allow":[],"provenance":"floor","harness":"none","harness_args":[],"model_token_budget":500000,"model_cost_budget_microusd":5000000}"#,
+        r#"{"session_id":"narrow","allow":[],"provenance":"floor","harness":"none","harness_args":[],"model_token_budget":500000}"#,
     );
     assert!(narrowed.task_admission().is_none());
 
     let elevated = parse(
-        r#"{"session_id":"elevated","allow":[],"provenance":"floor","harness":"none","harness_args":[],"model_token_budget":2000000,"model_cost_budget_microusd":25000000}"#,
+        r#"{"session_id":"elevated","allow":[],"provenance":"floor","harness":"none","harness_args":[],"model_token_budget":40000000}"#,
     );
     let admission = elevated
         .task_admission()
         .expect("an elevated untrusted budget requires trusted admission");
-    assert!(admission.contains("token ceiling=2000000"));
-    assert!(admission.contains("cost ceiling=25000000 micro-USD (USD 25.000000)"));
+    assert!(admission.contains("token ceiling=40000000"));
+    assert!(!admission.contains("cost"));
     assert!(!admission.contains("policy bundle"));
     // KSR-046: a pinned policy is named on the admission screen.
     let pinned = parse(
-        r#"{"session_id":"pinned","allow":[],"policy_bundle_hash":"ab12","provenance":"floor","harness":"none","harness_args":[],"model_token_budget":2000000,"model_cost_budget_microusd":25000000}"#,
+        r#"{"session_id":"pinned","allow":[],"policy_bundle_hash":"ab12","provenance":"floor","harness":"none","harness_args":[],"model_token_budget":40000000}"#,
     );
     assert!(
         pinned
@@ -208,10 +208,8 @@ fn untrusted_model_budget_can_narrow_but_elevation_requires_admission() {
         "elevated model budget requires trusted task admission"
     );
 
-    for field in ["model_token_budget", "model_cost_budget_microusd"] {
-        let body = format!(
-            r#"{{"session_id":"zero","allow":[],"provenance":"floor","harness":"none","harness_args":[],"{field}":0}}"#
-        );
+    {
+        let body = r#"{"session_id":"zero","allow":[],"provenance":"floor","harness":"none","harness_args":[],"model_token_budget":0}"#;
         fs::write(&path, body).unwrap();
         assert!(
             RuntimeIntent::from_runtime_arguments(&[

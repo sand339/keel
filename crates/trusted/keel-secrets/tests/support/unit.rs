@@ -1290,7 +1290,7 @@ fn bedrock_control_plane_gets_a_local_refusal_before_authorization() {
 }
 
 #[test]
-fn a_regional_model_endpoint_prices_from_its_path_and_fails_closed() {
+fn a_regional_model_endpoint_is_admitted_by_its_path_and_fails_closed() {
     let target = ConnectionTarget {
         server_name: "bedrock-runtime.us-east-1.amazonaws.com".to_owned(),
         resolved_ip: IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
@@ -1307,38 +1307,15 @@ fn a_regional_model_endpoint_prices_from_its_path_and_fails_closed() {
     // set of rules about what the guest may ask the model to execute.
     let sanitized = sanitize_model_request(&target, stream, body).expect("invoke request");
     assert_eq!(sanitized.stripped, vec!["mcp_servers".to_owned()]);
-    let endpoint = ModelEndpoint::BedrockInvoke {
-        region: "us-east-1".to_owned(),
-    };
-    let budget =
-        model_budget_request(&endpoint, stream, &sanitized.body).expect("path-derived tariff");
-    assert_eq!(budget.input_microusd_per_token, 5);
-    assert_eq!(budget.output_microusd_per_token, 15);
-    let global = "/model/global.anthropic.claude-sonnet-5-5/invoke-with-response-stream";
-    let global_budget = model_budget_request(&endpoint, global, &sanitized.body)
-        .expect("global inference profile tariff");
-    assert_eq!(global_budget.input_microusd_per_token, 5);
-    assert_eq!(global_budget.output_microusd_per_token, 15);
+    let budget = model_budget_request(&ModelEndpoint::BedrockInvoke, &sanitized.body)
+        .expect("budget request");
+    assert_eq!(budget.max_output_tokens, 32);
 
-    // Every way of arriving without a pinned key refuses: an action outside
-    // the table, an identifier with no vendor prefix, a region this table was
-    // never quoted for, and a host with no region at all.
+    // An action outside the table and a host with no region both refuse.
     assert!(
         sanitize_model_request(&target, "/model/us.anthropic.claude-x-v1:0/converse", body)
             .is_err()
     );
-    assert!(
-        model_budget_request(
-            &endpoint,
-            "/model/mistral.large-v1:0/invoke",
-            &sanitized.body
-        )
-        .is_err()
-    );
-    let unpriced = ModelEndpoint::BedrockInvoke {
-        region: "us-gov-west-1".to_owned(),
-    };
-    assert!(model_budget_request(&unpriced, stream, &sanitized.body).is_err());
     let regionless = ConnectionTarget {
         server_name: "bedrock-runtime.amazonaws.com".to_owned(),
         ..target.clone()
@@ -1357,25 +1334,13 @@ fn a_regional_model_endpoint_prices_from_its_path_and_fails_closed() {
 }
 
 #[test]
-fn model_budget_tariff_and_stream_usage_are_parsed_fail_closed() {
+fn model_budget_request_and_stream_usage_are_parsed_fail_closed() {
     let messages = ModelEndpoint::AnthropicMessages;
-    let budget = model_budget_request(
-        &messages,
-        "/v1/messages",
-        br#"{"model":"claude-sonnet-4-5-20250929","max_tokens":32}"#,
-    )
-    .expect("pinned tariff");
+    let body = br#"{"model":"claude-sonnet-4-5-20250929","max_tokens":32}"#;
+    let budget = model_budget_request(&messages, body).expect("budget request");
     assert_eq!(budget.max_output_tokens, 32);
-    assert_eq!(budget.input_microusd_per_token, 5);
-    assert_eq!(budget.output_microusd_per_token, 15);
-    assert!(
-        model_budget_request(
-            &messages,
-            "/v1/messages",
-            br#"{"model":"unpriced-model","max_tokens":32}"#
-        )
-        .is_err()
-    );
+    assert_eq!(budget.input_tokens_upper_bound, body.len() as u64);
+    assert!(model_budget_request(&messages, br#"{"model":"m","max_tokens":0}"#).is_err());
 
     let first = br#"data: {"type":"message_start","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":3,"output_tokens":0}}}
 

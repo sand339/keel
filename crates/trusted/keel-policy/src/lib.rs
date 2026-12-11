@@ -849,6 +849,21 @@ fn review_context_booleans(schema: &str) -> Result<(), PolicyError> {
     Ok(())
 }
 
+/// Whether every response from SOURCE ranked as operator data or above. A host
+/// is unowned when content from it ranked lower or arrived unranked; what Keel
+/// ranks as operator data, an artifact the accepted lockfile pins or the
+/// workspace origin's own push exchange, does not make a later push follow an
+/// unowned host (PLAN D106).
+fn ranked_operator_data_only(facts: &SessionFacts, source: &SourceRef) -> bool {
+    let mut ranks = facts
+        .floor_history
+        .iter()
+        .filter(|observation| &observation.source == source)
+        .map(|observation| observation.rank)
+        .peekable();
+    ranks.peek().is_some() && ranks.all(|rank| rank >= 2)
+}
+
 fn cedar_values(facts: &SessionFacts, target_is_force_push: bool) -> (Value, Value) {
     let mut all_sources = facts.sources_read.clone();
     all_sources.extend(
@@ -878,7 +893,9 @@ fn cedar_values(facts: &SessionFacts, target_is_force_push: bool) -> (Value, Val
 
     for source in &all_sources {
         let id = source_ids.get(source).expect("source id");
-        if let SourceRef::Host { host, .. } = source {
+        if let SourceRef::Host { host, .. } = source
+            && !ranked_operator_data_only(facts, source)
+        {
             source_hosts.push(host);
         }
         let (kind, host, path, author, server, tool, command) = source_attributes(source);

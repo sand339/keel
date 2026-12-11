@@ -589,15 +589,7 @@ impl AuditSink for KernelAudit {
                     "reserved_tokens".to_owned(),
                     event.reserved_tokens.to_string(),
                 ),
-                (
-                    "reserved_cost_microusd".to_owned(),
-                    event.reserved_cost_microusd.to_string(),
-                ),
                 ("actual_tokens".to_owned(), event.actual_tokens.to_string()),
-                (
-                    "actual_cost_microusd".to_owned(),
-                    event.actual_cost_microusd.to_string(),
-                ),
             ]),
         })
     }
@@ -613,19 +605,9 @@ impl AuditSink for KernelAudit {
                 "reserved_tokens".to_owned(),
                 event.reserved_tokens.to_string(),
             ),
-            (
-                "reserved_cost_microusd".to_owned(),
-                event.reserved_cost_microusd.to_string(),
-            ),
         ]);
         if let Some(actual_tokens) = event.actual_tokens {
             fields.insert("actual_tokens".to_owned(), actual_tokens.to_string());
-        }
-        if let Some(actual_cost_microusd) = event.actual_cost_microusd {
-            fields.insert(
-                "actual_cost_microusd".to_owned(),
-                actual_cost_microusd.to_string(),
-            );
         }
         self.write(AuditPayload {
             timestamp_ms: timestamp_ms()?,
@@ -1682,9 +1664,7 @@ mod tests {
                 action_id: 51,
                 outcome: ModelReservationOutcome::ReleasedUnsent,
                 reserved_tokens: 4_096,
-                reserved_cost_microusd: 12_500,
                 actual_tokens: None,
-                actual_cost_microusd: None,
             })
             .expect("record unsent release");
         audit
@@ -1693,9 +1673,7 @@ mod tests {
                 action_id: 52,
                 outcome: ModelReservationOutcome::SettledActual,
                 reserved_tokens: 8_192,
-                reserved_cost_microusd: 25_000,
                 actual_tokens: Some(1_234),
-                actual_cost_microusd: Some(5_678),
             })
             .expect("record actual settlement");
         audit.shutdown().expect("clean shutdown");
@@ -1713,7 +1691,6 @@ mod tests {
             Some("released-unsent")
         );
         assert!(!unsent.fields.contains_key("actual_tokens"));
-        assert!(!unsent.fields.contains_key("actual_cost_microusd"));
 
         let settled = &records[1].payload;
         assert_eq!(settled.event, "kernel.model-reservation");
@@ -1726,13 +1703,8 @@ mod tests {
             settled.fields.get("actual_tokens").map(String::as_str),
             Some("1234")
         );
-        assert_eq!(
-            settled
-                .fields
-                .get("actual_cost_microusd")
-                .map(String::as_str),
-            Some("5678")
-        );
+        // PLAN D104: the ledger counts tokens; no dollar figure is recorded.
+        assert!(!settled.fields.keys().any(|key| key.contains("cost")));
         for record in records.iter().take(2) {
             assert!(!record.payload.fields.contains_key("response"));
             assert!(!record.payload.fields.contains_key("body"));

@@ -59,7 +59,6 @@ struct RunRequestView {
     #[serde(default)]
     extraction_schemas_hash: Option<String>,
     model_token_budget: Option<u64>,
-    model_cost_budget_microusd: Option<u64>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -118,13 +117,9 @@ fn parse_model_budget(request: &RunRequestView) -> Result<(ModelBudgetLimits, bo
     let default = ModelBudgetLimits::default();
     let limits = ModelBudgetLimits {
         token_limit: request.model_token_budget.unwrap_or(default.token_limit),
-        cost_limit_microusd: request
-            .model_cost_budget_microusd
-            .unwrap_or(default.cost_limit_microusd),
     }
     .validate()?;
-    let elevated = limits.token_limit > default.token_limit
-        || limits.cost_limit_microusd > default.cost_limit_microusd;
+    let elevated = limits.token_limit > default.token_limit;
     Ok((limits, elevated))
 }
 
@@ -146,9 +141,9 @@ pub struct RuntimeIntent {
     isolation: String,
     policy_bundle_hash: Option<String>,
     model_budget_limits: ModelBudgetLimits,
-    /// The `OpenRouter` price snapshot this run's budget is charged at, which
-    /// the operator must admit because the untrusted launcher fetched it.
-    model_tariff: Option<String>,
+    /// The model an `OpenRouter` run is pinned to, which the operator must
+    /// admit because the untrusted launcher named it.
+    openrouter_model: Option<String>,
     task_admission: TaskAdmission,
     harness: String,
     model: Option<String>,
@@ -195,7 +190,7 @@ impl RuntimeIntent {
         let (mut egress_hosts, capabilities) =
             parse_capabilities(request.allow, &mut task_authority)?;
         let mut model_host = String::new();
-        let mut model_tariff = None;
+        let mut openrouter_model = None;
         task_authority |= scope.is_some() || request.record_targets;
         match request.isolation.as_str() {
             "vm" if request.harness == "v8" => {
@@ -223,15 +218,13 @@ impl RuntimeIntent {
             // its region both come from the trusted environment.
             let provider = keel_secrets::runtime_model_provider()?;
             if let Some(model) = request.model.as_deref() {
-                keel_secrets::validate_model_tariff(&provider, model)?;
+                keel_secrets::validate_model(&provider, model)?;
             }
             if provider.host == keel_secrets::OPENROUTER_HOST {
-                let (model, input, output) = keel_secrets::openrouter_snapshot()
-                    .filter(|(model, _, _)| request.model.as_deref() == Some(model.as_str()))
-                    .ok_or("an OpenRouter run needs a price snapshot for its pinned model")?;
-                model_tariff = Some(format!(
-                    "model-tariff: {model} input={input} output={output} micro-USD per token (OpenRouter snapshot)"
-                ));
+                let model = keel_secrets::openrouter_model()
+                    .filter(|model| request.model.as_deref() == Some(model.as_str()))
+                    .ok_or("an OpenRouter run must be pinned to its --model")?;
+                openrouter_model = Some(format!("model-pin: {model} (OpenRouter)"));
                 task_authority = true;
             }
             approved_for_scoped_run(&provider, scope.as_ref())?;
@@ -292,7 +285,7 @@ impl RuntimeIntent {
             isolation: request.isolation,
             policy_bundle_hash: request.policy_bundle_hash,
             model_budget_limits,
-            model_tariff,
+            openrouter_model,
             harness: request.harness,
             model: request.model,
             cpus: request.cpus,
@@ -348,14 +341,11 @@ impl RuntimeIntent {
                 .iter()
                 .map(|host| format!("egress:{host}")),
         );
-        let cost = self.model_budget_limits.cost_limit_microusd;
         items.push(format!(
-            "model-budget: token ceiling={} cost ceiling={cost} micro-USD (USD {}.{:06})",
+            "model-budget: token ceiling={}",
             self.model_budget_limits.token_limit,
-            cost / 1_000_000,
-            cost % 1_000_000,
         ));
-        items.extend(self.model_tariff.clone());
+        items.extend(self.openrouter_model.clone());
         items.extend(
             self.scope
                 .as_ref()
@@ -469,13 +459,11 @@ impl RuntimeIntent {
     ) -> Result<RuntimeBroker, String> {
         self.start_kernel_broker_inner(Some(Box::new(gate)))
     }
-    /// Whether the model ceiling exceeds the defaults or the run is charged at
-    /// a launcher-fetched price snapshot.
+    /// Whether the token ceiling exceeds the default or the run is pinned to a
+    /// launcher-named `OpenRouter` model.
     fn model_terms_need_admission(&self) -> bool {
-        let default = ModelBudgetLimits::default();
-        self.model_tariff.is_some()
-            || self.model_budget_limits.token_limit > default.token_limit
-            || self.model_budget_limits.cost_limit_microusd > default.cost_limit_microusd
+        self.openrouter_model.is_some()
+            || self.model_budget_limits.token_limit > ModelBudgetLimits::default().token_limit
     }
 
     #[allow(clippy::too_many_lines)]
@@ -658,13 +646,6 @@ impl RuntimeIntent {
         let provider = keel_secrets::runtime_model_provider()
             .ok()
             .filter(|_| !self.model_host.is_empty());
-        let tariff = provider
-            .as_ref()
-            .zip(self.model.as_deref())
-            .and_then(|(provider, model)| keel_secrets::model_tariff(provider, model))
-            .map(|(input, output, source)| {
-                serde_json::json!({ "input": input, "output": output, "source": source })
-            });
         let name = provider.as_ref().map(keel_secrets::ModelProvider::name);
         let (head, dirty, origin) = manifest::workspace_state(workspace);
         let admitted = self.task_admission == TaskAdmission::Trusted;
@@ -694,9 +675,7 @@ impl RuntimeIntent {
                 "host": provider.as_ref().map(|provider| provider.host.clone()),
                 "region": provider.and_then(|provider| provider.region),
                 "model": self.model,
-                "tariff": tariff,
                 "token_ceiling": self.model_budget_limits.token_limit,
-                "microusd_ceiling": self.model_budget_limits.cost_limit_microusd,
             },
             "run": {
                 "harness": self.harness,
@@ -1162,14 +1141,13 @@ fn credential_sources_at(path: &Path, workspace: &Path) -> Result<CredentialSour
 }
 
 /// The smallest model of the run's provider family, charged to its budget.
-/// `OpenRouter`'s price snapshot prices only the admitted model, so it is used.
+/// An `OpenRouter` run may reach only its admitted model, so that is used.
 fn extraction_model() -> Result<String, String> {
     let provider = keel_secrets::runtime_model_provider().map_err(|error| error.clone())?;
     Ok(match provider.name() {
         "bedrock" => "us.anthropic.claude-haiku-4-5-20251001-v1:0".to_owned(),
-        "openrouter" => keel_secrets::openrouter_snapshot()
-            .map(|(model, ..)| model)
-            .ok_or("OpenRouter extraction needs an admitted price snapshot")?,
+        "openrouter" => keel_secrets::openrouter_model()
+            .ok_or("OpenRouter extraction needs an admitted model")?,
         _ => "claude-haiku-4-5".to_owned(),
     })
 }

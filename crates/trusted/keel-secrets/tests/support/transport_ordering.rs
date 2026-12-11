@@ -268,3 +268,33 @@ fn system_connector_defers_dns_but_rejects_forbidden_results_before_connect() {
     };
     assert!(error.contains("inspected TLS"));
 }
+
+#[test]
+fn a_budget_refusal_tells_the_harness_and_nothing_else_does() {
+    let mut budget = Vec::new();
+    let error = TlsError::new(
+        "kernel HTTP authorization",
+        format!(
+            "{}: 10 of 10 tokens used",
+            keel_kernel::MODEL_BUDGET_EXHAUSTED
+        ),
+    );
+    write_refusal(&mut budget, &error).unwrap();
+    let budget = String::from_utf8(budget).unwrap();
+    assert!(
+        budget.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{budget}"
+    );
+    assert!(budget.ends_with(BUDGET_REFUSAL_BODY), "{budget}");
+
+    // The phrase anywhere but the kernel's own prefix gets the generic answer.
+    let mut quoted = Vec::new();
+    let error = TlsError(format!(
+        "model endpoint `/{}` is not allowed",
+        keel_kernel::MODEL_BUDGET_EXHAUSTED
+    ));
+    write_refusal(&mut quoted, &error).unwrap();
+    let quoted = String::from_utf8(quoted).unwrap();
+    assert!(quoted.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{quoted}");
+    assert!(quoted.ends_with(REFUSAL_BODY), "{quoted}");
+}

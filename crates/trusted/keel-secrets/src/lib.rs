@@ -1405,9 +1405,9 @@ enum ModelEndpoint {
     AnthropicMessages,
     /// `POST /model/{id}/invoke[-with-response-stream]` in one region, with the
     /// model identifier in the path.
-    BedrockInvoke { region: String },
-    /// `OpenRouter`'s Anthropic-compatible `POST /api/v1/messages`, priced from
-    /// the operator-admitted snapshot.
+    BedrockInvoke,
+    /// `OpenRouter`'s Anthropic-compatible `POST /api/v1/messages`, pinned to
+    /// the operator-admitted model.
     OpenRouterMessages,
 }
 
@@ -1463,39 +1463,21 @@ pub fn runtime_model_provider() -> Result<ModelProvider, String> {
     runtime_model_provider_from(bedrock, std::env::var("AWS_REGION").ok())
 }
 
-/// Verifies that one configured model has a pinned budget tariff for the
-/// selected provider before the guest starts.
+/// Verifies before the guest starts that an `OpenRouter` run is pinned to the
+/// one model the operator admitted. Other providers name their model in the
+/// request and are not pinned.
 ///
 /// # Errors
 ///
-/// Returns an actionable error when the model family, inference-profile form,
-/// or Bedrock region has no pinned tariff.
-pub fn validate_model_tariff(provider: &ModelProvider, model: &str) -> Result<(), String> {
-    model_tariff(provider, model).map(|_| ()).ok_or_else(|| {
-        format!(
-            "model `{model}` has no pinned budget tariff for `{}`; choose a supported Anthropic model or update Keel's reviewed tariff table",
-            provider.host
-        )
-    })
-}
-
-/// The `(input, output)` micro-USD per-token price this run charges `model`
-/// at, and whether it comes from Keel's reviewed table or an admitted
-/// `OpenRouter` snapshot.
-#[must_use]
-pub fn model_tariff(provider: &ModelProvider, model: &str) -> Option<(u64, u64, &'static str)> {
-    if provider.host == OPENROUTER_HOST {
-        return openrouter_tariff(model)
-            .map(|(input, output)| (input, output, "admitted-snapshot"));
+/// Returns an actionable error when an `OpenRouter` run names a model other
+/// than its admitted one.
+pub fn validate_model(provider: &ModelProvider, model: &str) -> Result<(), String> {
+    if provider.host == OPENROUTER_HOST && !openrouter_admits(model) {
+        return Err(format!(
+            "model `{model}` is not this OpenRouter run's admitted model"
+        ));
     }
-    provider
-        .region
-        .as_deref()
-        .map_or_else(
-            || anthropic_tariff(model),
-            |region| bedrock_tariff(region, model),
-        )
-        .map(|(input, output)| (input, output, "reviewed-table"))
+    Ok(())
 }
 
 /// Whether this run's configuration selects the regional provider.
@@ -1547,10 +1529,7 @@ fn runtime_model_provider_from(
             .to_owned()
     })?;
     let host = format!("bedrock-runtime.{region}.amazonaws.com");
-    if !matches!(
-        model_endpoint(&host),
-        Some(ModelEndpoint::BedrockInvoke { .. })
-    ) {
+    if !matches!(model_endpoint(&host), Some(ModelEndpoint::BedrockInvoke)) {
         return Err(format!("AWS_REGION `{region}` is not a well-formed region"));
     }
     Ok(ModelProvider {
@@ -1575,9 +1554,7 @@ fn model_endpoint(server_name: &str) -> Option<ModelEndpoint> {
     let region = server_name
         .strip_prefix("bedrock-runtime.")?
         .strip_suffix(".amazonaws.com")?;
-    well_formed_region(region).then(|| ModelEndpoint::BedrockInvoke {
-        region: region.to_owned(),
-    })
+    well_formed_region(region).then_some(ModelEndpoint::BedrockInvoke)
 }
 
 fn bedrock_control_endpoint(server_name: &str) -> bool {
@@ -2314,7 +2291,7 @@ fn sanitize_model_request_for_destination(
         })?;
     let admitted = match &endpoint {
         ModelEndpoint::AnthropicMessages => path.split('?').next() == Some("/v1/messages"),
-        ModelEndpoint::BedrockInvoke { .. } => bedrock_model_id(path).is_some(),
+        ModelEndpoint::BedrockInvoke => bedrock_model_id(path).is_some(),
         ModelEndpoint::OpenRouterMessages => path.split('?').next() == Some("/api/v1/messages"),
     };
     if !admitted {
@@ -2325,9 +2302,9 @@ fn sanitize_model_request_for_destination(
     let object = value
         .as_object_mut()
         .ok_or_else(|| TlsError("model request must be a JSON object".to_owned()))?;
-    if matches!(endpoint, ModelEndpoint::BedrockInvoke { .. }) {
+    if matches!(endpoint, ModelEndpoint::BedrockInvoke) {
         // The wire contract surfaces here rather than as an upstream 400, because
-        // both the strip list below and the tariff are written against one payload
+        // the strip list below is written against one payload
         // shape. A body announcing a different one is not a request this code has
         // read the rules for.
         let version = object.get("anthropic_version").and_then(Value::as_str);
@@ -2340,7 +2317,7 @@ fn sanitize_model_request_for_destination(
     }
     let mut stripped = Vec::new();
     // OpenRouter's routing fields could fall back to another model or provider,
-    // or add paid plugins, outside the admitted price snapshot.
+    // or add plugins such as web search, outside the admitted model.
     for key in [
         "mcp_servers",
         "container",
@@ -2469,115 +2446,57 @@ fn require_extraction_shape(body: &[u8], rule: &ExtractionRule) -> Result<(), Tl
 
 fn model_budget_request(
     endpoint: &ModelEndpoint,
-    path: &str,
     body: &[u8],
 ) -> Result<ModelBudgetRequest, TlsError> {
     let value: Value =
         serde_json::from_slice(body).map_err(|error| TlsError::new("model budget JSON", error))?;
-    let (model, tariff) = match endpoint {
-        ModelEndpoint::AnthropicMessages => {
-            let model = value.get("model").and_then(Value::as_str).ok_or_else(|| {
-                TlsError("model request is missing a model identifier".to_owned())
-            })?;
-            (model.to_owned(), anthropic_tariff(model))
+    if matches!(endpoint, ModelEndpoint::OpenRouterMessages) {
+        let model = value
+            .get("model")
+            .and_then(Value::as_str)
+            .ok_or_else(|| TlsError("model request is missing a model identifier".to_owned()))?;
+        if !openrouter_admits(model) {
+            return Err(TlsError(format!(
+                "model `{model}` is not this OpenRouter run's admitted model"
+            )));
         }
-        ModelEndpoint::BedrockInvoke { region } => {
-            // Here the key comes from the path, which makes path parsing the
-            // source of a price. That is the likeliest new route to an unpinned
-            // key, and it fails closed for exactly the same reason an unpinned
-            // model does: an unpriced request is an unbounded charge.
-            let model = bedrock_model_id(path).ok_or_else(|| {
-                TlsError(format!(
-                    "model endpoint `{path}` carries no model identifier"
-                ))
-            })?;
-            let tariff = bedrock_tariff(region, &model);
-            (format!("{region}/{model}"), tariff)
-        }
-        ModelEndpoint::OpenRouterMessages => {
-            let model = value.get("model").and_then(Value::as_str).ok_or_else(|| {
-                TlsError("model request is missing a model identifier".to_owned())
-            })?;
-            (model.to_owned(), openrouter_tariff(model))
-        }
-    };
+    }
     let max_output_tokens = value
         .get("max_tokens")
         .and_then(Value::as_u64)
         .filter(|tokens| *tokens > 0)
         .ok_or_else(|| TlsError("model request has an invalid max_tokens".to_owned()))?;
-    let (input_microusd_per_token, output_microusd_per_token) =
-        tariff.ok_or_else(|| TlsError(format!("model `{model}` has no pinned budget tariff")))?;
     Ok(ModelBudgetRequest {
         input_tokens_upper_bound: u64::try_from(body.len())
             .map_err(|error| TlsError::new("model request size", error))?,
         max_output_tokens,
-        input_microusd_per_token,
-        output_microusd_per_token,
     })
 }
 
-/// The admitted `OpenRouter` price snapshot, `MODEL=INPUT,OUTPUT` in micro-USD
-/// per token, from `KEEL_OPENROUTER_TARIFF`. The untrusted launcher fetches
-/// it and trusted admission shows it to the operator before the run starts.
+/// The model an `OpenRouter` run is pinned to, from `KEEL_OPENROUTER_MODEL`.
+/// The launcher sets it and trusted admission shows it to the operator before
+/// the run starts.
 #[must_use]
-pub fn openrouter_snapshot() -> Option<(String, u64, u64)> {
-    static SNAPSHOT: std::sync::OnceLock<Option<(String, u64, u64)>> = std::sync::OnceLock::new();
-    SNAPSHOT
+pub fn openrouter_model() -> Option<String> {
+    static MODEL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MODEL
         .get_or_init(|| {
-            let value = std::env::var("KEEL_OPENROUTER_TARIFF").ok()?;
-            let (model, prices) = value.split_once('=')?;
-            let (input, output) = prices.split_once(',')?;
-            // Auto-routing and web-search variants are priced per routed model
-            // or per search, which no per-token snapshot can bound.
+            let model = std::env::var("KEEL_OPENROUTER_MODEL").ok()?;
+            // Auto-routing picks a model per request, and web-search variants
+            // have OpenRouter fetch content into the context that Keel never
+            // sees, so neither can be the admitted model.
             let routed = model.starts_with("openrouter/") || model.contains(":online");
             (!model.is_empty() && !routed && model.chars().all(|c| c.is_ascii_graphic()))
-                .then(|| Some((model.to_owned(), input.parse().ok()?, output.parse().ok()?)))
-                .flatten()
+                .then_some(model)
         })
         .clone()
 }
 
-fn openrouter_tariff(model: &str) -> Option<(u64, u64)> {
+fn openrouter_admits(model: &str) -> bool {
     // Claude Code marks long-context use with a `[1m]` suffix, which OpenRouter
-    // strips; the snapshot already prices the long-context tier.
+    // strips.
     let model = model.strip_suffix("[1m]").unwrap_or(model);
-    openrouter_snapshot()
-        .filter(|(pinned, _, _)| pinned == model)
-        .map(|(_, input, output)| (input, output))
-}
-
-fn anthropic_tariff(model: &str) -> Option<(u64, u64)> {
-    if model.starts_with("claude-opus-") {
-        Some((20, 75))
-    } else if model.starts_with("claude-sonnet-") || model.starts_with("claude-3-7-sonnet-") {
-        Some((5, 15))
-    } else if model.starts_with("claude-haiku-") || model.starts_with("claude-3-5-haiku-") {
-        Some((2, 5))
-    } else {
-        None
-    }
-}
-
-fn bedrock_tariff(region: &str, model: &str) -> Option<(u64, u64)> {
-    // Bedrock prices per region, so the region is half the key and an unpinned
-    // region is an unpinned price. Only the US regions are pinned; anywhere else
-    // fails closed rather than borrowing a number from a region it was not quoted
-    // for.
-    if !matches!(region, "us-east-1" | "us-east-2" | "us-west-2") {
-        return None;
-    }
-    // The inference-profile prefix is examined rather than normalised away:
-    // `global.anthropic.…`, `us.anthropic.…`, and `anthropic.…` are distinct
-    // identifiers that AWS may price apart, and if it does, these arms are where
-    // they diverge. Today all three resolve to the pinned conservative tariff.
-    //
-    // Unverified against live Bedrock pricing — see `docs/design/bedrock-sigv4.md`.
-    let family = model
-        .strip_prefix("global.anthropic.")
-        .or_else(|| model.strip_prefix("us.anthropic."))
-        .or_else(|| model.strip_prefix("anthropic."))?;
-    anthropic_tariff(family)
+    openrouter_model().is_some_and(|pinned| pinned == model)
 }
 
 fn parse_model_usage(response: &[u8]) -> Result<ModelUsage, TlsError> {
@@ -3530,7 +3449,7 @@ where
                 // A refusal is an answer, not a transport fault. Dropping the
                 // connection instead would reach the harness as a reset and
                 // start a retry storm against a decision that will not change.
-                let _ = write_refusal(&mut front);
+                let _ = write_refusal(&mut front, &error);
                 front.conn.send_close_notify();
                 let _ = front.flush();
                 return Err(error);
@@ -3565,7 +3484,7 @@ where
         ) {
             Ok(prepared) => prepared,
             Err(error) => {
-                let _ = write_refusal(&mut front);
+                let _ = write_refusal(&mut front, &error);
                 front.conn.send_close_notify();
                 let _ = front.flush();
                 return Err(error);
@@ -3939,15 +3858,38 @@ const REFUSAL_BODY: &str = concat!(
     r#""message":"Keel refused this request"}}"#
 );
 
-fn write_refusal(guest: &mut impl std::io::Write) -> Result<(), TlsError> {
+/// Refusal body for a model request the run's token ceiling refused. A
+/// generic 403 reached the operator as the harness's "authentication failed",
+/// so this one says what happened, as a request error the harness does not
+/// retry. The ceiling is the operator's own setting, not policy, so naming it
+/// tells the guest nothing it could use. The top-level `message` is the field
+/// Bedrock clients read.
+const BUDGET_REFUSAL_BODY: &str = concat!(
+    r#"{"type":"error","error":{"type":"invalid_request_error","#,
+    r#""message":"Keel: this run's model token budget is exhausted; start a new run or raise --model-token-budget"},"#,
+    r#""message":"Keel: this run's model token budget is exhausted; start a new run or raise --model-token-budget"}"#
+);
+
+fn write_refusal(guest: &mut impl std::io::Write, error: &TlsError) -> Result<(), TlsError> {
+    // Matched on the kernel's own prefix, so no guest-supplied text, such as a
+    // path quoted in another error, can select it.
+    let budget = format!(
+        "kernel HTTP authorization: {}",
+        keel_kernel::MODEL_BUDGET_EXHAUSTED
+    );
+    let (status, body) = if error.to_string().starts_with(&budget) {
+        ("400 Bad Request", BUDGET_REFUSAL_BODY)
+    } else {
+        ("403 Forbidden", REFUSAL_BODY)
+    };
     let response = format!(
-        "HTTP/1.1 403 Forbidden\r\n\
+        "HTTP/1.1 {status}\r\n\
 Content-Type: application/json\r\n\
 Content-Length: {}\r\n\
 Connection: close\r\n\
 \r\n\
-{REFUSAL_BODY}",
-        REFUSAL_BODY.len()
+{body}",
+        body.len()
     );
     guest
         .write_all(response.as_bytes())
@@ -4223,7 +4165,7 @@ fn authorize_http_request(
     };
     let model_budget = endpoint
         .as_ref()
-        .map(|endpoint| model_budget_request(endpoint, path, &body))
+        .map(|endpoint| model_budget_request(endpoint, &body))
         .transpose()?;
     if endpoint.is_none() {
         authorizer.observe_payload(path, &body);

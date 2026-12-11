@@ -164,8 +164,8 @@ negative = [
 [[claim]]
 id = "O5-budgets"
 objective = 5
-statement = "Request, cost, rate, and loop limits bound a run, exhaustion cannot be approved away, and an ambiguous model send is charged conservatively."
-limit = "Availability is not a full security guarantee; a conservative charge can exhaust a budget without a usable response."
+statement = "Request, token, rate, and loop limits bound a run, exhaustion cannot be approved away, and an ambiguous model send is charged conservatively."
+limit = "Availability is not a full security guarantee; a conservative charge can exhaust a budget without a usable response; the token ceiling can be passed by in-flight output, and dollar spend is bounded only by the provider."
 environment = ["macos-aarch64", "linux-x86_64"]
 positive = [
     "e2e:claude-reply",

@@ -1,8 +1,8 @@
 # Security policy
 
-Keel is a research prototype that runs AI workloads it treats as hostile. Please read the [threat model](docs/THREAT-MODEL.md) before treating unexpected behavior as a vulnerability.
+Keel is a research prototype that executes potentially hostile AI workloads. Read the [threat model](docs/THREAT-MODEL.md) before you treat unexpected behavior as a vulnerability.
 
-Keel is not a production security product. The threat model lists its known limitations. Report any bypass of a stated security objective privately.
+Keel is not yet a production security product. Its current limitations are documented. A bypass of a stated security objective still matters, so report it privately.
 
 ## Supported versions
 
@@ -14,101 +14,101 @@ Keel has no stable release series yet.
 | Older commits, forks, and locally modified builds | Not supported |
 | Unreleased roadmap or design-note behavior | Not implemented and therefore not supported |
 
-Security fixes may require updating the default branch, rebuilding runtime artifacts, and rerunning keel setup. The project does not publish patch releases for older revisions.
+A security fix can require you to update the default branch, rebuild the runtime artifacts, and rerun `keel setup`. Keel makes no promise of patch releases for older revisions.
 
 ## Report a vulnerability
 
-Use GitHub's private vulnerability reporting:
+To report a vulnerability, use GitHub's private vulnerability reporting:
 
 1. Open this repository's **Security** tab.
 2. Select **Advisories**.
 3. Choose **Report a vulnerability**.
 
-Do not include vulnerability details in a public issue, pull request, discussion, commit message, or shared audit log.
+Don't include vulnerability details in a public issue, pull request, discussion, commit message, or shared audit log.
 
-If private vulnerability reporting is unavailable, open a public issue containing only a request for a private reporting channel. Do not identify the affected component or include reproduction details in that issue.
+If private vulnerability reporting is unavailable, open a public issue that contains only a request for a private reporting channel. Don't identify the affected component or include reproduction details in that issue.
 
-Repository maintainers should enable **Private vulnerability reporting** under **Settings**, then **Code security and analysis**, before the first public release.
+Before the first public release, repository maintainers enable **Private vulnerability reporting** under **Settings → Code security and analysis**.
 
 ## What to include
 
 Provide enough information to reproduce and assess the issue:
 
-- affected commit, branch, or release;
-- host OS and version (macOS or Ubuntu), hardware architecture, VMM
-  (Virtualization.framework or Cloud Hypervisor), and Keel isolation profile;
-- whether the workload used the microVM or host V8 sandbox;
-- expected security decision and observed result;
-- minimal reproduction steps or proof of concept;
-- relevant policy, capabilities, provenance mode, and provider;
-- redacted audit events, logs, or screenshots;
-- whether real credentials or third-party systems were exposed;
-- any suggested mitigation or disclosure deadline.
+- The affected commit, branch, or release.
+- The host OS and version (macOS or Ubuntu), the hardware architecture, the VMM
+  (Virtualization.framework or Cloud Hypervisor), and the Keel isolation profile.
+- Whether the workload used the microVM or the host V8 sandbox.
+- The security decision you expected and the result you observed.
+- Minimal reproduction steps or a proof of concept.
+- The relevant policy, capabilities, provenance mode, and provider.
+- Redacted audit events, logs, or screenshots.
+- Whether the issue exposed real credentials or third-party systems.
+- Any suggested mitigation or disclosure deadline.
 
 Never send live API keys, AWS credentials, Git credentials, unredacted secrets, or private repository contents. Replace them with synthetic values.
 
 ## Security-sensitive findings
 
-Examples include:
+These examples are partial. Report any of these:
 
-- escape from a Keel microVM into the host;
-- escape from the bubblewrap confinement of Keel's host-side children on Linux;
-- host V8 sandbox escape or undeclared host access;
-- credential disclosure to the workload;
-- arbitrary egress that bypasses the trusted authorization path;
-- policy, provenance, capability, budget, or structural-denial bypass;
-- forged or replayed trusted approval;
-- confusion between an asserted action and trusted stamped facts;
-- downgrade from a stronger isolation profile to a weaker one;
-- audit-chain forgery or undetected modification under the documented assumptions;
-- a trusted crate depending on or delegating authority to untrusted code;
-- unsafe parsing that changes the destination, method, path, principal, or authorized effect.
+- An escape from a Keel microVM into the host.
+- An escape from the bubblewrap confinement of Keel's host-side children on Linux.
+- A host V8 sandbox escape or undeclared host access.
+- Credential disclosure to the workload.
+- Arbitrary egress that bypasses the trusted authorization path.
+- A bypass of policy, provenance, capability, budget, or structural denial.
+- A forged or replayed trusted approval.
+- Confusion between an asserted action and trusted stamped facts.
+- A downgrade from a stronger isolation profile to a weaker one.
+- Audit-chain forgery or undetected modification under the documented assumptions.
+- A trusted crate that depends on untrusted code or delegates authority to it.
+- Unsafe parsing that changes the destination, method, path, principal, or authorized effect.
 
-The following are generally not vulnerabilities unless they contradict a documented claim:
+These are generally not vulnerabilities, unless they contradict a documented claim:
 
-- harmful model output without a boundary bypass;
-- an operator approving an accurately displayed dangerous action;
-- exfiltration through output explicitly allowed by policy;
-- denial of service within configured resource limits;
-- failure to protect against a compromised host OS, hypervisor, trusted dependency, or admitted runtime artifact;
-- limitations already listed in the threat model;
-- setup, usability, or rendering defects with no security impact.
+- Harmful model output without a boundary bypass.
+- An operator approving an accurately displayed dangerous action.
+- Exfiltration through output that policy explicitly allows.
+- Denial of service within configured resource limits.
+- A failure to protect against a compromised host OS, hypervisor, trusted dependency, or admitted runtime artifact.
+- Limitations already listed in the threat model.
+- Setup, usability, or rendering defects with no security impact.
 
-When uncertain, report privately and let the maintainers classify it.
+When you are unsure, report privately and let the maintainers classify the issue.
 
 ## Response process
 
 This is a best-effort research project. Maintainers aim to:
 
-- acknowledge a complete report within three business days;
-- provide an initial assessment within fourteen days;
-- tell the reporter when the assessment changes;
-- coordinate a fix and disclosure date according to severity and exploitability;
-- credit the reporter when requested and safe to do so.
+- Acknowledge a complete report within three business days.
+- Provide an initial assessment within fourteen days.
+- Keep the reporter informed when the assessment changes materially.
+- Coordinate a fix and a disclosure date according to severity and exploitability.
+- Credit the reporter when the reporter asks and crediting is safe.
 
 These are targets, not a service-level agreement.
 
-Maintainers may ask for additional evidence, create a private fork, prepare a coordinated patch, request a CVE, or publish an advisory. A report may be closed as out of scope when it relies on assumptions Keel explicitly does not make.
+Maintainers can ask for more evidence, create a private fork, prepare a coordinated patch, request a CVE, or publish an advisory. They can close a report as out of scope when it relies on assumptions that Keel explicitly does not make.
 
 ## Disclosure
 
-Please allow a reasonable remediation period before public disclosure. After a fix or coordinated disclosure date, the project may publish:
+Allow a reasonable remediation period before you disclose publicly. After a fix or a coordinated disclosure date, the project can publish:
 
-- affected versions or commits;
-- impact and prerequisites;
-- the violated security objective;
-- remediation and upgrade instructions;
-- credit and timeline;
-- any changes to the threat model.
+- The affected versions or commits.
+- The impact and prerequisites.
+- The violated security objective.
+- Remediation and upgrade instructions.
+- Credit and a timeline.
+- Any changes to the threat model.
 
 ## Safe-harbor intent
 
 Good-faith research is welcome when it:
 
-- targets systems and data you own or have explicit permission to test;
-- avoids privacy violations, service disruption, persistence, and unnecessary data access;
-- uses the minimum access needed to demonstrate the issue;
-- stops and reports when real secrets or third-party data are encountered;
-- complies with applicable law.
+- Targets systems and data that you own or have explicit permission to test.
+- Avoids privacy violations, service disruption, persistence, and unnecessary data access.
+- Uses the minimum access needed to demonstrate the issue.
+- Stops and reports when it encounters real secrets or third-party data.
+- Complies with applicable law.
 
 The project cannot authorize testing against third-party providers, repositories, accounts, or infrastructure.

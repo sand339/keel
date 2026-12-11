@@ -17,6 +17,8 @@ python3 ci/check_invariants.py
 python3 ci/test_check_invariants.py
 python3 ci/check_claims.py
 python3 ci/test_check_claims.py
+python3 ci/test_usage_sim.py
+python3 ci/test_gate_review.py
 sh ci/test-pre-push-guard.sh
 
 if command -v cargo-deny >/dev/null 2>&1; then

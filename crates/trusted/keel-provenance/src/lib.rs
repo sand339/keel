@@ -22,6 +22,7 @@ mod extraction;
 mod lockfile;
 mod payload;
 mod push;
+pub mod registry;
 mod scope;
 
 pub use extraction::{

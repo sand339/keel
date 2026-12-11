@@ -3,9 +3,9 @@
 use keel_kernel::{
     EGRESS_ALLOWED, EgressConnector, EgressRequestAuthorizer, EgressSession, GIT_ALLOWED,
     GIT_BROKER_MAGIC, GIT_REPORT_COMPLETED, GIT_REPORT_MAGIC, Gate, GateDecision, GateRequest,
-    KernelBroker, ModelBudgetLimits, Policy, ProvenanceMode, Violation,
+    KernelBroker, ModelBudgetLimits, PayloadPolicy, Policy, ProvenanceMode, Violation,
 };
-use keel_provenance::SessionFacts;
+use keel_provenance::{PayloadIndex, SessionFacts};
 use std::{
     collections::BTreeSet,
     io::{Read as _, Write as _},
@@ -131,7 +131,7 @@ impl keel_kernel::AuditSink for DiscardAudit {
 /// Runs the steps in order through one session and reports every gate
 /// escalation, as the rules the operator was shown.
 fn escalations(steps: &[Step]) -> Vec<String> {
-    run(steps).0
+    run(steps, false).0
 }
 
 /// Runs the steps and reports the floor they left the session at.
@@ -141,10 +141,16 @@ fn escalations(steps: &[Step]) -> Vec<String> {
 /// and a dropped floor costs nothing there. An escalation and a floor are
 /// different claims, and only one of them is what these tests are about.
 fn final_floor(steps: &[Step]) -> u8 {
-    run(steps).1
+    run(steps, false).1
 }
 
-fn run(steps: &[Step]) -> (Vec<String>, u8) {
+/// Runs STEPS in a session whose workspace origin is `REMOTE`, as admission
+/// sets it for every run.
+fn run_from_origin(steps: &[Step]) -> (Vec<String>, u8) {
+    run(steps, true)
+}
+
+fn run(steps: &[Step], own_origin: bool) -> (Vec<String>, u8) {
     let requests = steps
         .iter()
         .filter_map(|step| match step {
@@ -182,6 +188,17 @@ fn run(steps: &[Step]) -> (Vec<String>, u8) {
         None,
     )
     .expect("broker");
+    if own_origin {
+        broker
+            .set_payload_policy(PayloadPolicy::new(
+                PayloadIndex::default(),
+                vec![(
+                    "github.com".to_owned(),
+                    "/example-org/keel-acceptance.git/".to_owned(),
+                )],
+            ))
+            .expect("payload policy");
+    }
     let mut pushes = Vec::new();
     for step in steps {
         match step {
@@ -290,6 +307,58 @@ fn a_push_report_from_an_approved_remote_does_not_escalate_the_next_request() {
         ]),
         vec!["admission:git-push".to_owned()],
         "an approved push's own protocol exchange asked for a second decision"
+    );
+}
+
+#[test]
+fn the_origin_ref_advertisement_before_a_push_does_not_gate_that_push() {
+    // PLAN D106. Git asks the origin for its refs before it proposes a push,
+    // so the advertisement arrives before the kernel has approved anything.
+    // Ranked as fetched content, it dropped the floor to 0 and made every push
+    // to the workspace's own origin gate itself.
+    let steps = [
+        Step::Request {
+            method: "GET",
+            path: "/example-org/keel-acceptance.git/info/refs?service=git-receive-pack",
+        },
+        Step::Push,
+    ];
+    let (escalations, floor) = run_from_origin(&steps);
+    assert_eq!(floor, 2, "the origin's advertisement lowered the floor");
+    assert_eq!(
+        escalations,
+        vec!["admission:git-push".to_owned()],
+        "the push gated on its own advertisement"
+    );
+}
+
+#[test]
+fn only_the_receive_pack_advertisement_of_the_origin_is_exempt() {
+    // Anything else is content the harness read: another repository's
+    // advertisement, the origin's upload-pack advertisement (a fetch), or a
+    // page on the origin.
+    for path in [
+        "/example-org/other.git/info/refs?service=git-receive-pack",
+        "/example-org/keel-acceptance.git/info/refs?service=git-upload-pack",
+        "/example-org/keel-acceptance.git/info/refs?service=git-receive-pack&x=1",
+        "/example-org/keel-acceptance.git/issues/1",
+    ] {
+        let (_, floor) = run_from_origin(&[Step::Request {
+            method: "GET",
+            path,
+        }]);
+        assert_eq!(floor, 0, "{path} was treated as the origin's advertisement");
+    }
+    let (_, floor) = run(
+        &[Step::Request {
+            method: "GET",
+            path: "/example-org/keel-acceptance.git/info/refs?service=git-receive-pack",
+        }],
+        false,
+    );
+    assert_eq!(
+        floor, 0,
+        "a session with no admitted origin exempted an advertisement"
     );
 }
 

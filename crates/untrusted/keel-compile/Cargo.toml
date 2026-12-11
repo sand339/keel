@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 cedar-policy.workspace = true
+keel-provenance = { version = "=0.1.1", path = "../../trusted/keel-provenance" }
 regorus.workspace = true
 ring.workspace = true
 serde.workspace = true

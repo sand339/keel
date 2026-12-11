@@ -79,14 +79,19 @@ CRATE_BUDGETS = {
     # wrapper, and a refusal past the loop limit is recorded.
     # D102: every line of an action on the trusted screen is bounded, and the
     # line beside the prompt leads with what Keel derived.
-    "keel-kernel": 6_216,
+    # D104: the model budget is a token ceiling; its dollar side and D49's wait
+    # are gone.
+    # D107: a dotless host the operator did not admit is refused without a
+    # prompt.
+    # D108: the registry host list moved to keel-provenance (-12).
+    "keel-kernel": 6_120,
     # D22, D23, D25, and D28 moved 211 unclaimed lines from this evaluator-only
     # crate.
     # D31: immutable built-in restrictions beneath accepted policy.
     # D39 changes the repeated-denial rule to consume exact-scope window facts.
     # D82: the extraction schema grammar, its validator, and the hash-bound bundle.
     # D83: the extraction schema module moved to keel-provenance.
-    "keel-policy": 856,
+    "keel-policy": 867,
     # D18 moved 100 lines from here to keel-secrets for explicit provider
     # selection, D20 another 100 to keel-input, D23 another 25, and D25 another
     # 30, and D28 another 3. The surplus is still the one D15 named: sized for the vertex-fork
@@ -106,7 +111,9 @@ CRATE_BUDGETS = {
     # changed relative to the old commit are derived from the push, including a
     # push with no pack and one over an old commit outside admitted history.
     # KSR-042: a new ref is compared with the admitted HEAD.
-    "keel-provenance": 2_186,
+    # D108: the shared registry table, read by the launcher and held to reads
+    # by the kernel; ten registries (+63).
+    "keel-provenance": 2_249,
     # D22-D25 moved 160 lines of unused headroom to the kernel and input path;
     # D28 moved the remaining 3.
     # D31: public-key audit verification without persisted signing material.
@@ -127,7 +134,8 @@ CRATE_BUDGETS = {
     # KSR-058: the redactor is one shared set that refreshed credentials join,
     # and its Debug output no longer lists them.
     # keel init, step 2: standard base64 exposed for the push credential.
-    "keel-audit": 1_510,
+    # D104: model accounting records no cost.
+    "keel-audit": 1_481,
     # D16 moved 200 lines here from keel-input for the eventstream usage decoder.
     # The trusted input path is complete, so its surplus was sized for work that
     # Phase 2 has since finished. D17 then added 700 with no donor at all: SigV4
@@ -167,7 +175,8 @@ CRATE_BUDGETS = {
     # A plain-HTTP proxy request's absolute target is taken only for the
     # authorized host and rewritten to origin form (KSR-047 had refused it).
     # D97: the refusal of an authorized request is reported to the kernel.
-    "keel-secrets": 4_015,
+    # D104: the tariff table and the OpenRouter price snapshot are gone.
+    "keel-secrets": 3_975,
     # D20 added 100 from keel-provenance for the display seam tracker: the trusted
     # terminal owner has to know where a sequence or character ends before it
     # writes a notice into the guest's stream or resumes one after a takeover.
@@ -237,7 +246,8 @@ CRATE_BUDGETS = {
     # sources a run reads are named at admission and in the manifest.
     # keel init, step 2: the push scope read from the workspace's origin,
     # shown at admission, and passed to credential custody.
-    "keel-input": 5_473,
+    # D104: admission shows a token ceiling and no cost ceiling or tariff.
+    "keel-input": 5_451,
 }
 SENSITIVE_TYPES = {
     "keel-secrets": [

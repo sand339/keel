@@ -13,7 +13,7 @@ The suite never answers the trusted terminal. Each run's input is /dev/null,
 so a case that raises an approval or admission screen cannot proceed, and the
 suite counts that as a failure. Workflows that need an operator decision
 (approvals, grants, admission screens, the host V8 confirmation) are in the
-manual runbook, docs/E2E.md.
+manual runbook, docs/E2E-RUNBOOK.md.
 
 Credentials come from the environment, as for a normal run. Cases whose
 credentials are absent are reported as SKIP.

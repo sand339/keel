@@ -57,8 +57,6 @@ impl EgressSession for Session {
             Some(ModelBudgetRequest {
                 input_tokens_upper_bound: 1_024,
                 max_output_tokens: 1_024,
-                input_microusd_per_token: 1,
-                output_microusd_per_token: 1,
             }),
         );
         if result.is_ok() {
