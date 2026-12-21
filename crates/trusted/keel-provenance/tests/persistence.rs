@@ -35,6 +35,21 @@ fn non_authoritative_snapshot_reconstructs_history_and_write_labels() {
     assert_eq!(resumed.floor_history, facts.floor_history);
     assert_eq!(resumed.writer_floor("transcript.json"), Some(1));
     assert!(FloorState::load(&path, "other-session").is_err());
+
+    // The snapshot names its format. One without it, as v0.1.x wrote, is
+    // version 1; a newer one is refused rather than misread.
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["version"], 1);
+    value.as_object_mut().unwrap().remove("version");
+    fs::write(&path, value.to_string()).unwrap();
+    assert!(FloorState::load(&path, "session-1").unwrap().is_some());
+    value["version"] = 2.into();
+    fs::write(&path, value.to_string()).unwrap();
+    let error = FloorState::load(&path, "session-1").unwrap_err();
+    assert!(
+        error.to_string().contains("newer than this Keel"),
+        "{error}"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

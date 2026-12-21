@@ -3,8 +3,8 @@
 
 use keel_audit::Redactor;
 use keel_kernel::{
-    ContextBlock, EgressConnector, EgressRequestAuthorizer, EgressSession, ExtractionRule,
-    ModelBudgetRequest, ModelUsage,
+    EgressConnector, EgressRequestAuthorizer, EgressSession, ExtractionRule, ModelBudgetRequest,
+    ModelUsage,
 };
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -31,6 +31,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod echo;
 mod sources;
 pub use sources::CredentialSources;
 
@@ -185,6 +186,23 @@ type RepositoryCredentials = (
     Option<String>,
     Option<String>,
 );
+
+/// A credential as it goes on the wire, then, for a `Basic` value, the
+/// `user:secret` pair it encodes and the secret alone.
+fn carried(credential: &[u8]) -> Vec<Zeroizing<Vec<u8>>> {
+    let mut values = vec![Zeroizing::new(credential.to_vec())];
+    if let Some(encoded) = credential.strip_prefix(b"Basic ")
+        && let Ok(encoded) = std::str::from_utf8(encoded)
+        && let Ok(pair) = decode_base64(encoded.trim())
+    {
+        let pair = Zeroizing::new(pair);
+        if let Some(colon) = pair.iter().position(|&byte| byte == b':') {
+            values.push(Zeroizing::new(pair[colon + 1..].to_vec()));
+        }
+        values.push(pair);
+    }
+    values
+}
 
 /// `Basic` authorization carrying a GitHub token, as Git's smart HTTP takes it.
 fn basic_authorization(token: &str) -> String {
@@ -466,6 +484,12 @@ impl SystemEgressConnector {
             };
             if credential.is_empty() || credential.chars().any(char::is_control) {
                 return Err(format!("{host} credential is malformed"));
+            }
+            if credential.len() < keel_audit::MIN_REDACTION_BYTES {
+                return Err(format!(
+                    "{host} credential is under {} bytes, too short for the audit to mask",
+                    keel_audit::MIN_REDACTION_BYTES
+                ));
             }
             redactions.extend([(*credential).clone(), sentinel.to_owned()]);
             vault.insert(
@@ -787,6 +811,7 @@ where
         &mut upstream,
         &mut guest,
         "guest HTTP response",
+        &prepared.echoes,
         || {
             authorizer
                 .record_response()
@@ -932,13 +957,6 @@ fn settle_complete_model_response(
                     .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
                     .filter_map(|block| block.get("input").cloned())
                     .collect::<Vec<_>>(),
-            );
-            authorizer.observe_model_context(
-                true,
-                blocks
-                    .iter()
-                    .map(|block| context_block("response", None, block))
-                    .collect(),
             );
             Ok(())
         }
@@ -1119,6 +1137,42 @@ impl CredentialVault {
         self.refuse_sentinels(std::mem::take(&mut *output))
     }
 
+    /// Every credential this vault can put on the wire, each with the values
+    /// it carries: the token inside a `Basic` pair, and the pair itself.
+    fn held_values(&self) -> Vec<Vec<Zeroizing<Vec<u8>>>> {
+        let mut held = self
+            .bindings
+            .iter()
+            .map(|binding| binding.credential.expose(carried))
+            .collect::<Vec<_>>();
+        if let Some(signer) = &self.signer
+            && let Ok(credentials) = signer.credentials.lock()
+            && let Some(token) = &credentials.session_token
+        {
+            held.push(token.expose(|token| vec![Zeroizing::new(token.to_vec())]));
+        }
+        held
+    }
+
+    /// The forms of every held credential, for refusing a request that
+    /// carries one (PLAN D118).
+    fn every_echo(&self) -> echo::Echoes {
+        let held = self.held_values();
+        echo::Echoes::new(held.iter().flatten().map(|value| value.as_slice()))
+    }
+
+    /// The forms of the credentials that `wire` carries, for masking the
+    /// response to that request (PLAN D118).
+    fn echoes_of(&self, wire: &[u8]) -> echo::Echoes {
+        let held = self.held_values();
+        echo::Echoes::new(
+            held.iter()
+                .filter(|values| find_subslice(wire, &values[0]).is_some())
+                .flatten()
+                .map(|value| value.as_slice()),
+        )
+    }
+
     /// Passes a request through only if it carries no credential sentinel.
     /// Plaintext transports use this instead of [`Self::inject`], so no
     /// credential is ever written to an unencrypted upstream connection.
@@ -1208,6 +1262,10 @@ fn git_smart_http_path(method: &str, path: &str, repository: &str) -> bool {
             && query == Some("service=git-receive-pack"))
 }
 
+/// The most an `authorization: Bearer` rewrite adds to the header that carried
+/// the sentinel: `x-api-key` becomes `authorization`, and `Bearer ` is added.
+const BEARER_REWRITE: usize = "authorization: Bearer ".len() - "x-api-key: ".len();
+
 /// Replaces one credential sentinel only when it is the complete credential
 /// carried by an authentication header. Sentinels are public bearer values, so
 /// allowing them in a request body would turn substitution into a credential
@@ -1243,11 +1301,17 @@ fn replace_credential_header(
     let credential_text =
         std::str::from_utf8(credential).map_err(|error| TlsError::new("credential", error))?;
     let mut matched = false;
-    // Room for the credential and for the space normalization can add to each
-    // header, so the buffer is never reallocated after the credential is in
-    // it, which would free an unwiped copy (KSR-060).
-    let mut output =
-        Vec::with_capacity(request.len() + credential.len() + headers.matches("\r\n").count() + 1);
+    // An Anthropic access token (federation or sign-in) is accepted only as a
+    // bearer token, so it goes in `authorization` whichever header carried the
+    // sentinel, and the request may carry no other `authorization` (D128).
+    let access_token = credential.starts_with(b"sk-ant-oat");
+    // Room for the credential, for the space normalization can add to each
+    // header, and for an `authorization: Bearer` rewrite, so the buffer is
+    // never reallocated after the credential is in it, which would free an
+    // unwiped copy (KSR-060).
+    let mut output = Vec::with_capacity(
+        request.len() + credential.len() + headers.matches("\r\n").count() + 1 + BEARER_REWRITE,
+    );
     output.extend_from_slice(request_line.as_bytes());
     output.extend_from_slice(b"\r\n");
     for line in lines {
@@ -1270,6 +1334,18 @@ fn replace_credential_header(
                 "credential sentinel must appear exactly once in an authorization header"
                     .to_owned(),
             ));
+        }
+        if access_token && !contains && name.eq_ignore_ascii_case("authorization") {
+            return Err(TlsError(
+                "a request for an access token may carry no other authorization header".to_owned(),
+            ));
+        }
+        if access_token && replacement.is_some() {
+            matched = true;
+            output.extend_from_slice(b"authorization: Bearer ");
+            output.extend_from_slice(credential);
+            output.extend_from_slice(b"\r\n");
+            continue;
         }
         output.extend_from_slice(name.as_bytes());
         output.extend_from_slice(b": ");
@@ -2623,140 +2699,6 @@ fn tool_arguments(blocks: &[Value]) -> Vec<String> {
     arguments
 }
 
-/// Block types the context digest log names; anything else is `other`.
-const CONTEXT_KINDS: &[&str] = &[
-    "text",
-    "thinking",
-    "redacted_thinking",
-    "tool_use",
-    "tool_result",
-    "server_tool_use",
-    "image",
-    "document",
-];
-const MAX_CONTEXT_BLOCKS: usize = 4096;
-
-/// Every content block of a model request, in order: system, tools, then
-/// messages. Shadow data for per-turn context provenance.
-fn model_request_context(body: &[u8]) -> Vec<ContextBlock> {
-    let Ok(request) = serde_json::from_slice::<Value>(body) else {
-        return Vec::new();
-    };
-    let text = |text: &Value| serde_json::json!({ "type": "text", "text": text });
-    let mut blocks = Vec::new();
-    match request.get("system") {
-        Some(Value::Array(items)) => {
-            blocks.extend(
-                items
-                    .iter()
-                    .map(|block| context_block("system", None, block)),
-            );
-        }
-        Some(system @ Value::String(_)) => {
-            blocks.push(context_block("system", None, &text(system)));
-        }
-        _ => {}
-    }
-    for tool in request
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        blocks.push(context_block("tools", Some("tool"), tool));
-    }
-    let messages = request.get("messages").and_then(Value::as_array);
-    for (index, message) in messages.into_iter().flatten().enumerate() {
-        let role = message
-            .get("role")
-            .and_then(Value::as_str)
-            .filter(|role| matches!(*role, "user" | "assistant"))
-            .unwrap_or("other");
-        let place = format!("messages.{index}.{role}");
-        match message.get("content") {
-            Some(Value::Array(items)) => {
-                blocks.extend(items.iter().map(|block| context_block(&place, None, block)));
-            }
-            Some(content) => blocks.push(context_block(&place, None, &text(content))),
-            None => {}
-        }
-    }
-    blocks.truncate(MAX_CONTEXT_BLOCKS);
-    blocks
-}
-
-/// Describes one block by its identity-bearing fields. Cache markers and
-/// thinking signatures move or vary between requests, so they are excluded;
-/// a block the model emitted then digests the same when carried back.
-fn context_block(place: &str, kind: Option<&'static str>, block: &Value) -> ContextBlock {
-    let name = block
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let kind = kind
-        .or_else(|| CONTEXT_KINDS.iter().find(|kind| **kind == name).copied())
-        .unwrap_or("other");
-    let field = |name: &str| block.get(name).cloned().unwrap_or(Value::Null);
-    let mut identity = match kind {
-        "text" => serde_json::json!([kind, field("text")]),
-        "thinking" => serde_json::json!([kind, field("thinking")]),
-        "redacted_thinking" => serde_json::json!([kind, field("data")]),
-        "tool_use" | "server_tool_use" => {
-            serde_json::json!([kind, field("id"), field("name"), field("input")])
-        }
-        "tool_result" => serde_json::json!([
-            kind,
-            field("tool_use_id"),
-            field("content"),
-            block
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        ]),
-        _ => serde_json::json!([kind, block]),
-    };
-    strip_cache_control(&mut identity);
-    // Objects keep insertion order in this build, so sort for a digest that
-    // does not depend on how a harness re-serializes a tool input.
-    identity.sort_all_objects();
-    let canonical = identity.to_string();
-    let mut digest = [0_u8; 8];
-    digest.copy_from_slice(&sha256_bytes(canonical.as_bytes())[..8]);
-    let tool_use = block
-        .get(if kind == "tool_result" {
-            "tool_use_id"
-        } else {
-            "id"
-        })
-        .and_then(Value::as_str)
-        .filter(|id| {
-            kind != "tool"
-                && id.len() <= 64
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        })
-        .map(str::to_owned);
-    ContextBlock {
-        place: place.to_owned(),
-        kind,
-        bytes: canonical.len(),
-        digest,
-        tool_use,
-    }
-}
-
-fn strip_cache_control(value: &mut Value) {
-    match value {
-        Value::Object(fields) => {
-            fields.remove("cache_control");
-            fields.values_mut().for_each(strip_cache_control);
-        }
-        Value::Array(items) => items.iter_mut().for_each(strip_cache_control),
-        _ => {}
-    }
-}
-
 /// Output tokens charged beyond what an interrupted stream delivered. The
 /// provider may have generated tokens that never reached Keel before it saw
 /// the connection end; this bounds that tail.
@@ -3506,13 +3448,19 @@ where
             ));
         }
         let relayed = if !prepared.model && authorizer.response_is_pinned() {
-            relay_pinned_response(tls, &mut front, authorizer)
+            relay_pinned_response(tls, &mut front, &prepared.echoes, authorizer)
         } else {
-            relay_http_response_with_observation(tls, &mut front, "TLS response", || {
-                authorizer
-                    .record_response()
-                    .map_err(|error| TlsError::new("kernel response provenance", error))
-            })
+            relay_http_response_with_observation(
+                tls,
+                &mut front,
+                "TLS response",
+                &prepared.echoes,
+                || {
+                    authorizer
+                        .record_response()
+                        .map_err(|error| TlsError::new("kernel response provenance", error))
+                },
+            )
         };
         let response = match relayed {
             Ok(response) => response,
@@ -3671,8 +3619,14 @@ where
     R: std::io::Read,
     W: std::io::Write,
 {
-    relay_http_response_with_observation(upstream, guest, guest_context, || Ok(()))
-        .map_err(|failure| failure.error)
+    relay_http_response_with_observation(
+        upstream,
+        guest,
+        guest_context,
+        &echo::Echoes::default(),
+        || Ok(()),
+    )
+    .map_err(|failure| failure.error)
 }
 
 /// Relays a response the accepted lockfile pins (W4b). The whole response is
@@ -3682,6 +3636,7 @@ where
 fn relay_pinned_response<R, W>(
     upstream: &mut R,
     guest: &mut W,
+    echoes: &echo::Echoes,
     authorizer: &mut dyn EgressRequestAuthorizer,
 ) -> Result<RelayedHttpResponse, RelayFailure>
 where
@@ -3690,7 +3645,9 @@ where
 {
     let mut held = Vec::new();
     let mut response =
-        relay_http_response_with_observation(upstream, &mut held, "TLS response", || Ok(()))?;
+        relay_http_response_with_observation(upstream, &mut held, "TLS response", echoes, || {
+            Ok(())
+        })?;
     let body = response_body(&response.bytes).unwrap_or_default();
     let mut body_sha512 = [0_u8; 64];
     body_sha512.copy_from_slice(digest(&SHA512, &body).as_ref());
@@ -3710,6 +3667,7 @@ fn relay_http_response_with_observation<R, W, F>(
     upstream: &mut R,
     guest: &mut W,
     guest_context: &'static str,
+    echoes: &echo::Echoes,
     before_first_delivery: F,
 ) -> Result<RelayedHttpResponse, RelayFailure>
 where
@@ -3725,6 +3683,7 @@ where
         upstream,
         guest,
         guest_context,
+        echoes,
         before_first_delivery,
     ) {
         Ok(guest_error) => Ok(RelayedHttpResponse {
@@ -3743,6 +3702,7 @@ fn relay_into<R, W, F>(
     upstream: &mut R,
     guest: &mut W,
     guest_context: &'static str,
+    echoes: &echo::Echoes,
     before_first_delivery: F,
 ) -> Result<Option<TlsError>, TlsError>
 where
@@ -3752,6 +3712,10 @@ where
 {
     let mut guest_error = None;
     let mut before_first_delivery = Some(before_first_delivery);
+    let mut delivered: usize = 0;
+    // A credentialed response is held until its headers are complete, so an
+    // encoding the matcher cannot see into is refused before any byte leaves.
+    let mut headers_checked = echoes.is_empty();
     let mut chunk = [0_u8; 16 * 1024];
     loop {
         let read = upstream
@@ -3760,7 +3724,22 @@ where
         if read == 0 {
             return match http_response_state(response)? {
                 HttpResponseState::Complete(length) if length == response.len() => Ok(guest_error),
-                HttpResponseState::CloseDelimited => Ok(guest_error),
+                HttpResponseState::CloseDelimited if headers_checked => {
+                    // The held tail is the last of the body, masked whole now
+                    // that nothing can follow it.
+                    let end = response.len();
+                    echoes.mask(response, delivered.saturating_sub(echoes.reach()), end);
+                    deliver(
+                        response,
+                        &mut delivered,
+                        end,
+                        guest,
+                        guest_context,
+                        &mut guest_error,
+                        &mut before_first_delivery,
+                    )?;
+                    Ok(guest_error)
+                }
                 _ => Err(TlsError("upstream response ended early".to_owned())),
             };
         }
@@ -3776,27 +3755,96 @@ where
         // split across reads; a value is masked as each of its bytes arrives.
         mask_relayed_credentials(response, previous_length.saturating_sub(16 * 1024));
         let state = http_response_state(response)?;
+        // The hold is judged on unmasked bytes: masking a fragment first
+        // would hide the prefix of the longer form it belongs to.
+        let held = match state {
+            HttpResponseState::Complete(_) => 0,
+            HttpResponseState::Incomplete | HttpResponseState::CloseDelimited => {
+                echoes.held(&response[delivered..])
+            }
+        };
+        let deliverable = response.len() - held;
+        echoes.mask(
+            response,
+            previous_length.saturating_sub(echoes.reach()),
+            deliverable,
+        );
+        if !headers_checked {
+            let Some(header_end) = response.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+            else {
+                continue;
+            };
+            refuse_encoded_response(&response[..header_end])?;
+            headers_checked = true;
+        }
         let forwarded_length = match state {
             HttpResponseState::Complete(length) => length,
-            HttpResponseState::Incomplete | HttpResponseState::CloseDelimited => response.len(),
+            HttpResponseState::Incomplete | HttpResponseState::CloseDelimited => deliverable,
         };
-        if guest_error.is_none() {
-            if previous_length < forwarded_length
-                && let Some(observe) = before_first_delivery.take()
-            {
-                observe()?;
-            }
-            if let Err(error) = guest.write_all(&response[previous_length..forwarded_length]) {
-                guest_error = Some(TlsError::new(guest_context, error));
-            } else if let Err(error) = guest.flush() {
-                guest_error = Some(TlsError::new(guest_context, error));
-            }
-        }
+        deliver(
+            response,
+            &mut delivered,
+            forwarded_length,
+            guest,
+            guest_context,
+            &mut guest_error,
+            &mut before_first_delivery,
+        )?;
         if let HttpResponseState::Complete(length) = state {
             response.truncate(length);
             return Ok(guest_error);
         }
     }
+}
+
+/// Writes `response[delivered..end]` to the guest. A guest that stopped
+/// reading is recorded, not fatal: the response is still read to its end.
+fn deliver<W, F>(
+    response: &[u8],
+    delivered: &mut usize,
+    end: usize,
+    guest: &mut W,
+    guest_context: &'static str,
+    guest_error: &mut Option<TlsError>,
+    before_first_delivery: &mut Option<F>,
+) -> Result<(), TlsError>
+where
+    W: std::io::Write,
+    F: FnOnce() -> Result<(), TlsError>,
+{
+    if end <= *delivered {
+        return Ok(());
+    }
+    if let Some(observe) = before_first_delivery.take() {
+        observe()?;
+    }
+    if guest_error.is_none() {
+        if let Err(error) = guest.write_all(&response[*delivered..end]) {
+            *guest_error = Some(TlsError::new(guest_context, error));
+        } else if let Err(error) = guest.flush() {
+            *guest_error = Some(TlsError::new(guest_context, error));
+        }
+    }
+    *delivered = end;
+    Ok(())
+}
+
+/// Refuses a credentialed response whose body is encoded: the request asked
+/// for `identity`, and the matcher cannot see inside anything else.
+fn refuse_encoded_response(headers: &[u8]) -> Result<(), TlsError> {
+    let headers = String::from_utf8_lossy(headers);
+    for line in headers.split("\r\n").skip(1) {
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-encoding")
+            && !value.trim().eq_ignore_ascii_case("identity")
+        {
+            return Err(TlsError(format!(
+                "credentialed response is `{}`-encoded, so Keel cannot check it for an echoed credential",
+                value.trim()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// AWS echoes the signed request's canonical form, session token included, in
@@ -4077,6 +4125,9 @@ fn headers_request_connection_close(headers: &str) -> bool {
 struct PreparedHttpRequest {
     bytes: Vec<u8>,
     model: bool,
+    /// The forms of the credentials these bytes carry, masked in the
+    /// response (PLAN D118).
+    echoes: echo::Echoes,
 }
 
 impl Drop for PreparedHttpRequest {
@@ -4169,8 +4220,6 @@ fn authorize_http_request(
         .transpose()?;
     if endpoint.is_none() {
         authorizer.observe_payload(path, &body);
-    } else {
-        authorizer.observe_model_context(false, model_request_context(&body));
     }
     authorizer
         .authorize(method, path, sha256_bytes(&body), model_budget)
@@ -4204,15 +4253,31 @@ fn finish_authorized_request(
     }
     let request = rebuild_http_request(request, &request_plan.body, target, keep_alive)
         .map_err(|error| release_authorized_unsent(authorizer, request_plan.model, error))?;
+    // A credential the guest learned would be an ordinary value to every
+    // other check. The model endpoint is cleared for everything, as in
+    // `judge`, so a workspace file that holds the key does not end the run.
+    if !request_plan.model && vault.every_echo().occurs_in(&request) {
+        return Err(release_authorized_unsent(
+            authorizer,
+            request_plan.model,
+            TlsError("a credential value is forbidden in the HTTP request".to_owned()),
+        ));
+    }
     let bytes = if encrypted {
         vault.inject(target, &request)
     } else {
         vault.refuse_sentinels(request)
     }
     .map_err(|error| release_authorized_unsent(authorizer, request_plan.model, error))?;
+    let echoes = if encrypted {
+        vault.echoes_of(&bytes)
+    } else {
+        echo::Echoes::default()
+    };
     Ok(PreparedHttpRequest {
         bytes,
         model: request_plan.model,
+        echoes,
     })
 }
 
@@ -4431,6 +4496,9 @@ const fn is_forbidden_ipv4(address: Ipv4Addr) -> bool {
 #[cfg(test)]
 #[path = "../tests/support/credential_scope.rs"]
 mod credential_scope_tests;
+#[cfg(test)]
+#[path = "../tests/support/echo.rs"]
+mod echo_tests;
 #[cfg(test)]
 #[path = "../tests/support/model_lifecycle.rs"]
 mod model_lifecycle_tests;

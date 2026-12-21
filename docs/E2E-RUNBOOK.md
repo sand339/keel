@@ -35,5 +35,5 @@ Run each case from an interactive terminal in a throwaway Git workspace.
 
 M12 writes to a real GitHub repository. Use one that you created for this purpose.
 
-After the manual cases, run `keel report --axes` and `keel report --context`
-over all of the sessions.
+After the manual cases, run `keel report --axes`, `keel report --approvals`, and
+`keel report --html` over all of the sessions.

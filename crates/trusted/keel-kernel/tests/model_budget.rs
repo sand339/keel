@@ -1,11 +1,10 @@
 #![doc = "Model reservations have explicit, durable, fail-closed lifecycles."]
 
 use keel_kernel::{
-    AuditEvent, AuditSink, ContextBlock, ContextEvent, EGRESS_ALLOWED, EgressConnector,
-    EgressRequestAuthorizer, EgressSession, EnforcementStateEvent, KernelBroker,
-    MODEL_BUDGET_EXHAUSTED, ModelBudgetLimits, ModelBudgetRequest, ModelReservationEvent,
-    ModelReservationOutcome, ModelReservationResolution, ModelUsage, Policy, ProvenanceMode,
-    Violation,
+    AuditEvent, AuditSink, EGRESS_ALLOWED, EgressConnector, EgressRequestAuthorizer, EgressSession,
+    EnforcementStateEvent, KernelBroker, MODEL_BUDGET_EXHAUSTED, ModelBudgetLimits,
+    ModelBudgetRequest, ModelReservationEvent, ModelReservationOutcome, ModelReservationResolution,
+    ModelUsage, Policy, ProvenanceMode, Violation,
 };
 use keel_provenance::SessionFacts;
 use std::{
@@ -21,7 +20,6 @@ const MODEL_HOST: &str = "api.anthropic.com";
 struct Events {
     enforcement: Vec<EnforcementStateEvent>,
     reservations: Vec<ModelReservationEvent>,
-    contexts: Vec<ContextEvent>,
     lifecycle_errors_remaining: usize,
     caller_errors: Vec<String>,
 }
@@ -40,11 +38,6 @@ impl AuditSink for Log {
             return Err("forced model lifecycle audit failure".to_owned());
         }
         events.reservations.push(event);
-        Ok(())
-    }
-
-    fn record_context(&mut self, event: ContextEvent) -> Result<(), String> {
-        self.0.lock().expect("event log").contexts.push(event);
         Ok(())
     }
 
@@ -75,18 +68,7 @@ enum Behavior {
     SettleSlowly(ModelUsage),
     SettleTwice(ModelUsage),
     ReleaseAfterSend,
-    SettleWithContext(ModelUsage),
     RecordRefusal,
-}
-
-fn block(place: &str, digest: u8) -> ContextBlock {
-    ContextBlock {
-        place: place.to_owned(),
-        kind: "text",
-        bytes: 10,
-        digest: [digest; 8],
-        tool_use: None,
-    }
 }
 
 struct Connector {
@@ -119,12 +101,6 @@ impl EgressSession for Session {
         guest: UnixStream,
         authorizer: &mut dyn EgressRequestAuthorizer,
     ) -> Result<(), String> {
-        if matches!(self.behavior, Behavior::SettleWithContext(_)) {
-            authorizer.observe_model_context(
-                false,
-                vec![block("system", 1), block("messages.0.user", 2)],
-            );
-        }
         let decision = authorizer.authorize("POST", "/v1/messages", [0; 32], Some(model_request()));
         if matches!(self.behavior, Behavior::RecordRefusal) {
             let error = decision.expect_err("the ceiling refuses this request");
@@ -146,11 +122,6 @@ impl EgressSession for Session {
             Behavior::Settle(usage) => {
                 authorizer.mark_model_request_send_attempted()?;
                 authorizer.record_model_usage(usage)?;
-            }
-            Behavior::SettleWithContext(usage) => {
-                authorizer.mark_model_request_send_attempted()?;
-                authorizer.record_model_usage(usage)?;
-                authorizer.observe_model_context(true, vec![block("response", 3)]);
             }
             Behavior::ReleaseUnsent | Behavior::RecordRefusal => {
                 unreachable!("handled before the send handoff")
@@ -547,38 +518,6 @@ fn an_in_flight_request_holds_only_its_input_estimate() {
         report.denied_actions, 0,
         "the second request was admitted while the first was in flight"
     );
-}
-
-#[test]
-fn model_context_is_logged_per_request_and_described_once() {
-    let events = Arc::new(Mutex::new(Events::default()));
-    let limits = ModelBudgetLimits { token_limit: 1_000 };
-    let usage = ModelUsage {
-        input_tokens: 10,
-        output_tokens: 5,
-    };
-    let broker = spawn(limits, Behavior::SettleWithContext(usage), &events).expect("broker");
-    request(broker.socket_path());
-    request(broker.socket_path());
-    broker.shutdown().expect("broker shutdown");
-
-    let events = events.lock().expect("event log");
-    let summary = events
-        .contexts
-        .iter()
-        .map(|event| (event.phase, event.sequence.len(), event.described.len()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        summary,
-        [
-            ("request", 2, 2),
-            ("response", 1, 1),
-            ("request", 2, 0),
-            ("response", 1, 0)
-        ]
-    );
-    assert_eq!(events.contexts[0].action_id, events.contexts[1].action_id);
-    assert_ne!(events.contexts[0].action_id, events.contexts[2].action_id);
 }
 
 #[test]

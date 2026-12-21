@@ -43,26 +43,8 @@ pipelines, multi-tenant hosting, or agents that should act without approvals.
 ## How it works
 
 <p align="center">
-  <img src="docs/assets/keel-architecture.svg" alt="Keel architecture: the workload runs in a microVM with no network device. Untrusted relays carry its requests to the trusted Keel kernel, which approves or denies each effect, and trusted TLS termination adds a credential for one endpoint before the effect reaches an allowed host." width="900">
+  <img src="docs/assets/keel-architecture.svg" alt="Keel architecture: the workload runs in a microVM with no network device, or, on macOS only and with an explicit grant, in a lower-assurance host V8 sandbox. Untrusted relays carry its requests to the trusted Keel kernel, which approves or denies each effect, and trusted TLS termination adds a credential for one endpoint before the effect reaches an allowed host." width="900">
 </p>
-
-The text version below adds the host V8 sandbox, which runs outside the microVM.
-
-~~~text
-operator
-   |
-   v
-trusted input and approval UI
-   |
-   v
-Keel kernel ── policy + provenance + budgets + audit
-   |
-   +── microVM (VZ on macOS, Cloud Hypervisor on Linux) ── Claude Code or Node/V8 workload
-   |
-   +── host V8 sandbox, macOS only ── pinned Deno process (lower assurance)
-   |
-   +── brokered relays ── network, Git, MCP, and credential use
-~~~
 
 The workload proposes actions. Keel reconstructs and validates each action, rejects structurally unsafe requests, and evaluates policy and provenance constraints. When required, it asks for trusted operator approval. Narrow relays then perform the permitted actions, and Keel records authenticated audit events. The relays transport effects and never grant their own authority.
 
@@ -99,41 +81,43 @@ validate a finding in code offline. See [scoped runs](docs/USAGE.md#10-scoped-ru
 
 ### Install a release
 
-A release needs no Docker or toolchain. With `curl`, download the tarball for
-your platform, its `.sha256`, and its `.sigstore.json` from the
-[releases page](https://github.com/sand339/keel/releases). Download the release
-public key, [`keel-release.pub`](keel-release.pub), from this repository. Check
-the signature first, with
-[cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
-installed from outside the tarball, then install:
+A release is signed source. It ships no host binaries and no guest images:
+`keel setup` builds both from the tagged checkout, and uses Docker to build the
+guest image. Keep a
+copy of the maintainer's keys, [`keel-release.signers`](keel-release.signers)
+for tags and [`keel-release.pub`](keel-release.pub) for archives, from the
+first release you trust, and check later releases against that copy.
 
 ~~~sh
-curl -fsSLO https://raw.githubusercontent.com/sand339/keel/main/keel-release.pub
-cosign verify-blob keel-VERSION-PLATFORM.tar.gz \
-    --bundle keel-VERSION-PLATFORM.tar.gz.sigstore.json \
-    --key keel-release.pub
-shasum -a 256 -c keel-VERSION-PLATFORM.tar.gz.sha256   # sha256sum -c on Linux
-tar -xzf keel-VERSION-PLATFORM.tar.gz
-./keel-VERSION-PLATFORM/install.sh                      # checks every file for damage, then installs
+git clone --branch vX.Y.Z https://github.com/sand339/keel.git && cd keel
+git -c gpg.ssh.allowedSignersFile="$HOME/keel-release.signers" tag -v vX.Y.Z
+cargo run -p keel-cli --bin keel -- setup
 export PATH="$HOME/.local/bin:$PATH"
 keel doctor
 ~~~
 
-`cosign verify-blob` proves the maintainer's release key signed the tarball and
-that the signature is in Sigstore's public transparency log. The checksums
-detect only a damaged download, because they come from the same place as the
-tarball. A release published without a `.sigstore.json` is unsigned. Treat it
-as unverified.
+`git tag -v` checks that the maintainer's SSH key signed the tag. To use the
+source archive from the [releases page](https://github.com/sand339/keel/releases)
+instead, check it with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) before
+unpacking it:
 
-On Ubuntu, the host still needs KVM, your user in the `kvm` group, and
-`bubblewrap` (`sudo apt-get install -y bubblewrap`). Releases are built on
-Ubuntu 24.04 and install on Ubuntu 24.04 or later.
+~~~sh
+cosign verify-blob keel-X.Y.Z-src.tar.gz \
+    --bundle keel-X.Y.Z-src.tar.gz.sigstore.json --key keel-release.pub
+~~~
 
-On macOS, download with `curl` and not a browser. Release binaries are signed
-ad hoc and not notarized, so Gatekeeper refuses any binary that a browser marks
-as downloaded.
+Every input to the guest image build is pinned by version and SHA-256 in the
+signed source, so the image is as trustworthy as the tag. Releases do not ship
+prebuilt images because the image contains the Linux kernel and Claude Code,
+which a published image would redistribute. Setup can install images pinned in
+`spikes/guest-images.lock`, and it checks each one's SHA-256, but no release
+ships that lock yet.
 
-To build from source instead, follow the requirements and steps below.
+The guest build fetches pinned Alpine packages, and Alpine's mirrors keep only
+the current version of each. When Alpine drops a version that a release pins,
+setup at that release fails at the download. Install the latest release; a
+weekly job refreshes the pins on `main`.
 
 ### Requirements
 
@@ -143,8 +127,7 @@ On macOS:
 - Xcode Command Line Tools: `xcode-select --install`. If a newer beta macOS
   SDK is installed beside older tools, see
   [linking fails](docs/USAGE.md#13-common-errors).
-- Docker Desktop, running during setup. It builds the guest image. It is not
-  the isolation boundary.
+- Docker Desktop, running during setup. It builds the guest image. It is not the isolation boundary.
 - Rust through [rustup](https://rustup.rs). The first `cargo` command in the
   checkout installs the toolchain pinned in `rust-toolchain.toml`.
 - cpio, curl, git, gzip, Python 3, shasum, and tar. The Command Line Tools
@@ -157,8 +140,7 @@ On Linux, Keel supports only Ubuntu. You need:
 
 - An x86_64 or ARM64 host with KVM (`/dev/kvm`) and your user in the `kvm`
   group. ARM64 is tested only in a nested VM.
-- Docker, running during setup, with your user in the `docker` group. It
-  builds the guest image. It is not the isolation boundary.
+- Docker, running during setup, with your user in the `docker` group. It builds the guest image. It is not the isolation boundary.
 - bubblewrap at `/usr/bin/bwrap`, which confines Keel's host-side children.
 - Rust through [rustup](https://rustup.rs), a C toolchain, `pkg-config`, and
   the libseccomp and libcap-ng headers. Building virtiofsd needs the toolchain
@@ -189,7 +171,8 @@ The setup command builds the runtime, installs the launcher at `~/.local/bin/kee
 and prepares the pinned guest, V8, and xterm-headless renderer artifacts that
 the current checkout uses. Every download, including every Alpine package in the
 guest, is pinned by version and SHA-256. The guest image builds
-byte-identically from the same checkout. See [pinned artifacts](docs/ARTIFACTS.md).
+byte-identically from the same checkout on one machine. See
+[pinned artifacts](docs/ARTIFACTS.md).
 
 ### Configure model access
 
@@ -260,12 +243,12 @@ second, exact `HOST V8` confirmation.
 
 ## Security posture
 
-| Prevents | Gates on operator approval | Records only (shadow) |
+| Prevents | Gates on operator approval | Records |
 | --- | --- | --- |
-| Credentials reaching the guest | Egress to unadmitted hosts | Task intent outside branch scopes |
-| Guest networking; link-local, loopback, and private destinations | Pushes and PRs outside a branch scope or from workspace code | Per-turn model context |
-| Admitted secrets leaving | Actions below the provenance floor | Action-centric decision verdicts |
-| `deny:` rules, and anything outside a scoped run | Private content to an uncleared destination | Every permitted action, in the audit chain |
+| Credentials reaching the guest | Egress to unadmitted hosts | Every permitted action, in the audit chain |
+| Guest networking; link-local, loopback, and private destinations | Pushes and PRs outside a branch scope or from workspace code | Each action's task-intent and payload verdicts |
+| Admitted secrets leaving | Actions below the provenance floor | |
+| `deny:` rules, and anything outside a scoped run | Private content to an uncleared destination; writes to an admitted package registry | |
 | Renderer-drawn approvals; guest writes to the audit log | Unaccounted lines in protected files of a push; floor lifts | |
 
 | Property | Tests |
@@ -280,7 +263,7 @@ second, exact `HOST V8` confirmation.
 | Scoped runs refuse everything outside their scope | [`scoped_run.rs`](crates/trusted/keel-input/tests/scoped_run.rs) |
 | Every run records its admission manifest first | [`admission_manifest.rs`](crates/trusted/keel-input/tests/admission_manifest.rs) |
 | The audit log is authenticated, hash-chained, and sealed | [`verification_status.rs`](crates/trusted/keel-audit/tests/verification_status.rs) |
-| The trusted code is about 20,300 lines, each crate held to a line limit that only goes down, under a hard 30,000-line ceiling | [`check_invariants.py`](ci/check_invariants.py) I1 |
+| The trusted code is about 20,900 lines, each crate held to a line limit that only goes down, under a hard 30,000-line ceiling | [`check_invariants.py`](ci/check_invariants.py) I1 |
 
 Keel does not judge whether an action is harmful. It does not stop an operator
 from approving an accurately shown action, and it does not stop exfiltration
@@ -292,7 +275,6 @@ host, hypervisor, or trusted dependency. See the
 
 - **Payload checks are verbatim.** Keel does not detect paraphrased or re-encoded content.
 - **Extraction is schema-bounded.** Tasks that need an issue's prose still read it raw.
-- **Verdicts run in shadow mode.** Keel measures task intent and per-turn context and does not enforce them.
 - **HTTP/1.1 only.** WebSocket upgrades close at the first frame.
 - **Chromium updates with the package lock.** It runs without its own sandbox inside the VM.
 - **No live browser view.** Use the `agent-browser` CLI and its screenshots.
@@ -319,19 +301,26 @@ host, hypervisor, or trusted dependency. See the
 
 The repository contains these working parts:
 
-- microVM and V8 execution paths
-- policy enforcement
-- a conservative session-wide provenance floor
-- trusted approvals
-- credential-aware relays
-- process attribution
-- an audited admission manifest
-- session management
-- checked teardown with a signed stop receipt
-- crash recovery from the audit chain
-- authenticated audit logs
+- the microVM and V8 execution paths, and scoped runs
+- policy enforcement, with policy-first approvals: grants in an accepted
+  policy, drafted from the prompts you answered (`keel report --approvals`)
+- a prompt cap for unattended runs (`--max-prompts`, `--unattended`)
+- a conservative session-wide provenance floor, and payload checks on what
+  leaves a run
+- trusted approvals on a screen the workload cannot draw
+- credential-aware relays that mask credentials a host echoes back
+- process attribution, and session review (`keel export`, `keel index`,
+  `keel query`, and `keel report --html`, which writes a session as one
+  static page)
+- guided setup (`keel init`)
+- an audited admission manifest, checked teardown with a signed stop
+  receipt, and crash recovery from the audit chain
+- authenticated audit logs, in versioned formats that later builds keep
+  reading
+- an adversarial evaluation of thirteen cases, run in CI with the end-to-end
+  cases that call no model
 
-The action-centric verdicts and the per-turn context digest log run in shadow mode while Keel measures their data. Remaining work includes enforcement of those verdicts, a published security evaluation, Linux and VM tests in CI, and host V8 on Linux. See the [roadmap](docs/ROADMAP.md).
+The security evaluation for macOS and Linux is published in [evaluation results](docs/EVALUATION.md). Remaining work includes Linux live-model tests in CI, an external review, and host V8 on Linux. See the [roadmap](docs/ROADMAP.md).
 
 To judge security-sensitive behavior, read the current source, tests, and threat model. Don't rely on roadmap items or design proposals.
 

@@ -245,11 +245,23 @@ cp "$repo_root/spikes/keel-v8-sdk.mjs" "$rootfs/usr/local/lib/keel/v8-sdk.mjs"
 # prompts, or fetch executable plugin content outside the admitted task. An
 # explicit empty managed allowlist disables every marketplace. Keel's MCP server
 # is still injected separately with --mcp-config by keel-launch.
+#
+# The hooks report each tool call to the guest observer, which streams it to
+# the host as a guest claim beside the process events (PLAN D116). They name
+# the tool and a bounded summary of its target, never its content or output.
 cat > "$rootfs/etc/claude-code/managed-settings.json" <<'JSON'
 {
   "strictKnownMarketplaces": [],
   "permissions": {
     "disableAutoMode": "disable"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/keel-mcp-guest tool-event start", "timeout": 5}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/keel-mcp-guest tool-event end", "timeout": 5}]}
+    ]
   }
 }
 JSON
@@ -360,6 +372,9 @@ if settings.get("permissions", {}).get("disableAutoMode") != "disable":
     sys.exit(f"{path} no longer disables auto mode")
 if settings.get("strictKnownMarketplaces") != []:
     sys.exit(f"{path} no longer disables plugin marketplaces")
+for event in ("PreToolUse", "PostToolUse"):
+    if not settings.get("hooks", {}).get(event):
+        sys.exit(f"{path} no longer reports tool calls on {event}")
 PY
 
 docker run --rm --platform "$platform" \

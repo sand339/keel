@@ -1,6 +1,6 @@
 use super::{
     DEFAULT_IDLE_TIMEOUT, MAX_DETACHED_OUTPUT, completed_exit_status, idle_expired, idle_limit,
-    launcher_sandbox_profile, persist_exit_status, remember_detached_output,
+    launcher_sandbox_profile, persist_exit_status, remember_detached_output, resolved_result_path,
 };
 use nix::sys::termios::{InputFlags, LocalFlags};
 use std::{
@@ -35,6 +35,33 @@ fn launcher_sandbox_can_execute_its_renderer() {
     assert!(profile.contains("(subpath \"/start\")"));
     assert!(!profile.contains("/usr/bin/git"));
     assert!(!profile.contains("/usr/libexec/git-core"));
+}
+
+#[test]
+fn launcher_result_resolves_a_symbolic_link_in_its_directory() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let real = std::env::temp_dir().join(format!("keel-launcher-real-{nonce:x}"));
+    let link = std::env::temp_dir().join(format!("keel-launcher-link-{nonce:x}"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let resolved = resolved_result_path(&link.join("selection.json")).unwrap();
+    let expected = real.canonicalize().unwrap().join("selection.json");
+    let profile = launcher_sandbox_profile(
+        Path::new("/install/bin/keel-render-spike"),
+        Path::new("/start"),
+        Path::new("/workspaces"),
+        &resolved,
+    );
+
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir(&real).unwrap();
+    assert_eq!(resolved, expected);
+    assert!(profile.contains(&format!("(literal \"{}\")", expected.display())));
+    assert!(resolved_result_path(Path::new("/")).is_err());
 }
 
 #[test]

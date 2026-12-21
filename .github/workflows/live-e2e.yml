@@ -1,0 +1,115 @@
+# The end-to-end cases that call a live model, on Linux under KVM.
+#
+# CI's linux-vm job runs only the cases that call no model. This workflow runs
+# every case in ci/e2e.py against the Anthropic API, once a week and on
+# demand. No key is stored: the job exchanges GitHub's OIDC token for a
+# short-lived Anthropic access token through workload identity federation.
+# The federation rule matches only this repository's main branch, and its
+# workspace has its own spend limit. Keel keeps the token on the host and
+# sends it as a bearer token (D128); the guest sees only a sentinel.
+#
+# Repository variables, none of them secret:
+#   KEEL_CI_ANTHROPIC_ORGANIZATION_ID, KEEL_CI_ANTHROPIC_FEDERATION_RULE_ID,
+#   KEEL_CI_ANTHROPIC_SERVICE_ACCOUNT_ID, KEEL_CI_ANTHROPIC_WORKSPACE_ID
+name: live-e2e
+
+on:
+  schedule:
+    - cron: "41 7 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: live-e2e
+  cancel-in-progress: false
+
+jobs:
+  live-e2e:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ANTHROPIC_MODEL: claude-haiku-5-5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Require KVM
+        run: |
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::this runner has no /dev/kvm; the VM job needs a KVM-capable runner"
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+      - name: Install setup prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap libseccomp-dev libcap-ng-dev pkg-config
+      - name: Allow bubblewrap to create user namespaces
+        run: |
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n  include if exists <local/bwrap>\n}\n' \
+            | sudo tee /etc/apparmor.d/bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - name: Build the launcher
+        run: cargo build --release --locked -p keel-cli --bin keel
+      - name: Set up the runtime and guest image
+        run: |
+          ./target/release/keel setup --build-images
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check the installation
+        run: keel doctor
+      - name: Get an Anthropic access token through federation
+        # Last before the cases, so the token's lifetime starts as late as it can.
+        env:
+          ORGANIZATION_ID: ${{ vars.KEEL_CI_ANTHROPIC_ORGANIZATION_ID }}
+          FEDERATION_RULE_ID: ${{ vars.KEEL_CI_ANTHROPIC_FEDERATION_RULE_ID }}
+          SERVICE_ACCOUNT_ID: ${{ vars.KEEL_CI_ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          WORKSPACE_ID: ${{ vars.KEEL_CI_ANTHROPIC_WORKSPACE_ID }}
+        run: |
+          for name in ORGANIZATION_ID FEDERATION_RULE_ID SERVICE_ACCOUNT_ID WORKSPACE_ID; do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "::error::the repository variable KEEL_CI_ANTHROPIC_$name is not set"
+              exit 1
+            fi
+          done
+          jwt=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r .value)
+          echo "::add-mask::$jwt"
+          token=$(jq -n --arg assertion "$jwt" \
+              --arg rule "$FEDERATION_RULE_ID" --arg organization "$ORGANIZATION_ID" \
+              --arg account "$SERVICE_ACCOUNT_ID" --arg workspace "$WORKSPACE_ID" \
+              '{grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: $assertion,
+                federation_rule_id: $rule, organization_id: $organization,
+                service_account_id: $account, workspace_id: $workspace}' \
+            | curl -fsS https://api.anthropic.com/v1/oauth/token \
+                -H "content-type: application/json" --data @- \
+            | jq -r .access_token)
+          case "$token" in
+            sk-ant-oat01-*) ;;
+            *) echo "::error::the federation exchange returned no access token"; exit 1 ;;
+          esac
+          echo "::add-mask::$token"
+          echo "ANTHROPIC_API_KEY=$token" >> "$GITHUB_ENV"
+      - name: Run every end-to-end case
+        run: python3 ci/e2e.py
+      - name: Show the results
+        if: always()
+        run: |
+          for summary in "$HOME"/.keel/e2e-results/*/summary.md; do
+            if [ -f "$summary" ]; then cat "$summary"; fi
+          done
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: live-e2e-results
+          path: ~/.keel/e2e-results/
+          retention-days: 30

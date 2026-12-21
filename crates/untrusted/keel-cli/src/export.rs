@@ -117,7 +117,7 @@ pub fn send_otlp(endpoint: &str, document: &Value) -> Result<(), CliError> {
 }
 
 /// Every authenticated chain in a session directory, oldest first.
-fn audit_chains(directory: &Path) -> Result<Vec<PathBuf>, CliError> {
+pub(crate) fn audit_chains(directory: &Path) -> Result<Vec<PathBuf>, CliError> {
     let entries = fs::read_dir(directory)
         .map_err(|error| CliError::new(format!("cannot read {}: {error}", directory.display())))?;
     let mut chains = entries
@@ -154,7 +154,7 @@ fn export_run(session: &str, audit: &Path) -> Result<Value, CliError> {
 }
 
 /// `audit-X.ndjson` pairs with `guest-X.ndjson` in the same directory.
-fn guest_events_path(audit: &Path) -> Option<PathBuf> {
+pub(crate) fn guest_events_path(audit: &Path) -> Option<PathBuf> {
     let name = audit.file_name()?.to_str()?;
     Some(audit.with_file_name(name.replacen("audit-", "guest-", 1)))
 }
@@ -186,7 +186,11 @@ pub fn build_run(session: &str, records: &[AuditRecord], sealed: bool, guest: &s
         attribute("keel.audit.records", records.len()),
     ];
     let mut root_events = Vec::new();
-    let mut spans = Vec::new();
+    let tools = tool_calls(guest);
+    let mut spans: Vec<Value> = tools
+        .iter()
+        .map(|tool| tool.span(&trace_id, &run_id, &root_id, end))
+        .collect();
     for record in records {
         let payload = &record.payload;
         let at = payload.timestamp_ms;
@@ -204,16 +208,32 @@ pub fn build_run(session: &str, records: &[AuditRecord], sealed: bool, guest: &s
                 if let Some(action) = payload.action_id {
                     attributes.push(attribute("keel.action_id", action));
                 }
-                spans.push(span(
+                let began = at.saturating_sub(waited);
+                let caused_by = covering(&tools, began);
+                if let Some(tool) = caused_by {
+                    attributes.push(attribute("keel.tool_call", tool.name.as_str()));
+                    attributes.push(attribute("keel.tool_call.id", tool.id.as_str()));
+                }
+                let mut action = span(
                     &trace_id,
                     &span_id(&run_id, &format!("action-{}", record.seq)),
                     Some(&root_id),
                     &format!("keel.action {class}"),
-                    (at.saturating_sub(waited), at),
+                    (began, at),
                     attributes,
                     Vec::new(),
                     if failed { STATUS_ERROR } else { STATUS_OK },
-                ));
+                );
+                // A link, not a parent: the tool call is the guest's claim,
+                // and the action is the kernel's record.
+                if let Some(tool) = caused_by {
+                    action["links"] = json!([{
+                        "traceId": trace_id,
+                        "spanId": tool.span_id(&run_id),
+                        "attributes": [attribute("keel.trust", "guest-claim")],
+                    }]);
+                }
+                spans.push(action);
             }
             "kernel.model-reservation" | "kernel.model-usage" => {
                 spans.push(span(
@@ -272,6 +292,91 @@ pub fn build_run(session: &str, records: &[AuditRecord], sealed: bool, guest: &s
     })
 }
 
+/// One tool call the harness reported (PLAN D116).
+pub(crate) struct ToolCall {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) summary: String,
+    pub(crate) start: u64,
+    pub(crate) end: Option<u64>,
+    index: usize,
+}
+
+impl ToolCall {
+    fn span_id(&self, run_id: &str) -> String {
+        span_id(run_id, &format!("tool-{}-{}", self.index, self.start))
+    }
+
+    fn span(&self, trace_id: &str, run_id: &str, root_id: &str, run_end: u64) -> Value {
+        span(
+            trace_id,
+            &self.span_id(run_id),
+            Some(root_id),
+            &format!("keel.tool-call {}", self.name),
+            (self.start, self.end.unwrap_or(run_end.max(self.start))),
+            vec![
+                attribute("keel.trust", "guest-claim"),
+                attribute("guest.tool.id", self.id.as_str()),
+                attribute("guest.tool.name", self.name.as_str()),
+                attribute("guest.tool.summary", self.summary.as_str()),
+            ],
+            Vec::new(),
+            STATUS_OK,
+        )
+    }
+}
+
+/// The recorded guest events this build reads: each line that parses and
+/// has no version or version 1 (`keel_mcp::telemetry::EVENT_FORMAT`).
+fn guest_lines(guest: &str) -> impl Iterator<Item = Value> + '_ {
+    guest
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|value| value.get("version").is_none_or(|version| *version == 1))
+}
+
+/// The tool calls in the guest's events, each closed by the next `end`
+/// with its id.
+pub(crate) fn tool_calls(guest: &str) -> Vec<ToolCall> {
+    let mut calls: Vec<ToolCall> = Vec::new();
+    for value in guest_lines(guest) {
+        if value["kind"] != "tool-call" {
+            continue;
+        }
+        let at = value["received_ms"].as_u64().unwrap_or(0);
+        let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+        let id = text("id");
+        if value["phase"] == "end" {
+            if let Some(call) = calls
+                .iter_mut()
+                .rev()
+                .find(|call| call.end.is_none() && call.id == id && call.name == text("name"))
+            {
+                call.end = Some(at.max(call.start));
+            }
+            continue;
+        }
+        calls.push(ToolCall {
+            id,
+            name: text("name"),
+            summary: text("summary"),
+            start: at,
+            end: None,
+            index: calls.len(),
+        });
+    }
+    calls
+}
+
+/// The latest-started tool call open at `at`: the one that caused an action
+/// that began then, if the guest's account is true.
+pub(crate) fn covering(tools: &[ToolCall], at: u64) -> Option<&ToolCall> {
+    tools
+        .iter()
+        .filter(|tool| tool.start <= at && tool.end.is_none_or(|end| end >= at))
+        .max_by_key(|tool| tool.start)
+}
+
 /// Process spans from the guest's events, parented by the process tree where
 /// the parent was seen, and the latest event time.
 #[allow(clippy::too_many_lines)] // decodes, then links, the guest's process tree
@@ -293,10 +398,7 @@ fn guest_spans(
     let mut processes: BTreeMap<u32, Vec<Process>> = BTreeMap::new();
     let mut root_events = Vec::new();
     let mut last = 0;
-    for line in guest.lines() {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+    for value in guest_lines(guest) {
         let at = value["received_ms"].as_u64().unwrap_or(0);
         last = last.max(at);
         let pid = value["pid"]
@@ -434,7 +536,7 @@ fn manifest_attributes(fields: &BTreeMap<String, String>) -> Vec<Value> {
     }
     let Some(manifest) = fields
         .get("manifest")
-        .and_then(|manifest| serde_json::from_str::<Value>(manifest).ok())
+        .and_then(|manifest| crate::readable_manifest(manifest))
     else {
         return attributes;
     };
@@ -716,6 +818,54 @@ mod tests {
         assert_eq!(
             claude["endTimeUnixNano"], "3500000000",
             "a process never seen to exit runs to the end"
+        );
+    }
+
+    #[test]
+    fn an_action_links_to_the_tool_call_open_when_it_began() {
+        let records = [
+            record(0, 1_000, "kernel.run-admitted", &[("manifest", "{}")]),
+            record(
+                1,
+                2_000,
+                "kernel.action",
+                &[("action_class", "egress"), ("gate_time_ms", "300")],
+            ),
+            record(2, 4_000, "kernel.action", &[("action_class", "git")]),
+        ];
+        let guest = [
+            r#"{"received_ms":1500,"kind":"tool-call","phase":"start","id":"t1","name":"WebFetch","summary":"url=https://docs.rs"}"#,
+            r#"{"received_ms":2500,"kind":"tool-call","phase":"end","id":"t1","name":"WebFetch","summary":""}"#,
+            // A line in a format this build does not read is skipped.
+            r#"{"version":2,"received_ms":3000,"kind":"tool-call","phase":"start","id":"t2","name":"Bash","summary":""}"#,
+        ]
+        .join("\n");
+        let run = build_run("session-1", &records, false, &guest);
+        let spans = run["scopeSpans"][0]["spans"].as_array().unwrap();
+        let tool = named(spans, "keel.tool-call WebFetch");
+        assert_eq!(tool["startTimeUnixNano"], "1500000000");
+        assert_eq!(tool["endTimeUnixNano"], "2500000000");
+        assert_eq!(
+            attribute_of(tool, "guest.tool.summary").unwrap()["stringValue"],
+            "url=https://docs.rs"
+        );
+        let egress = named(spans, "keel.action egress");
+        assert_eq!(
+            attribute_of(egress, "keel.tool_call").unwrap()["stringValue"],
+            "WebFetch"
+        );
+        assert_eq!(egress["links"][0]["spanId"], tool["spanId"]);
+        let git = named(spans, "keel.action git");
+        assert!(
+            attribute_of(git, "keel.tool_call").is_none(),
+            "no tool call was open"
+        );
+        assert!(git.get("links").is_none());
+        assert!(
+            spans
+                .iter()
+                .all(|span| span["name"] != "keel.tool-call Bash"),
+            "the newer-format line was read"
         );
     }
 

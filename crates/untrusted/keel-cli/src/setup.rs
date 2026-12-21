@@ -28,6 +28,7 @@ const RUNTIME_ENVIRONMENT: [(&str, RuntimePath); 5] = [
 ];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 struct RuntimeConfig {
     version: u8,
     input_runtime: PathBuf,
@@ -46,8 +47,7 @@ pub struct DoctorReport {
     pub healthy: bool,
 }
 
-/// Where an install takes each file from: a built source checkout, or an
-/// unpacked release whose layout is the installed one.
+/// Where an install takes each file from: the built source checkout.
 struct Artifacts {
     bin: PathBuf,
     deno: PathBuf,
@@ -62,11 +62,7 @@ impl Artifacts {
     fn checkout(source: &Path) -> Self {
         // The image build keeps each guest architecture apart; x86_64 is the
         // only one that is not the historical default.
-        let images = source.join(if cfg!(target_arch = "x86_64") {
-            ".phase1-x86_64"
-        } else {
-            ".phase1"
-        });
+        let images = crate::guest_images::image_root(source);
         Self {
             bin: source.join("target/release"),
             deno: source.join(".phase1/deno/host/deno"),
@@ -77,52 +73,37 @@ impl Artifacts {
             initramfs: images.join("keel-phase1-initramfs.cpio.zst"),
         }
     }
-
-    fn release(release: &Path) -> Self {
-        let bin = release.join("bin");
-        let images = release.join("images");
-        Self {
-            deno: bin.join("deno"),
-            sdk: bin.join("keel-v8-sdk.ts"),
-            bin,
-            kernel: images.join("vmlinuz-virt"),
-            kernel_release: images.join("kernel-release"),
-            rootfs: images.join("keel-phase1-rootfs.squashfs"),
-            initramfs: images.join("keel-phase1-initramfs.cpio.zst"),
-        }
-    }
 }
 
-/// This host's release platform, as `spikes/package-release.sh` names it.
-fn release_platform() -> String {
-    let os = if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        env::consts::OS
-    };
-    format!("{os}-{}", env::consts::ARCH)
-}
-
-/// Installs a self-contained runtime: from an unpacked release when one is
-/// named, after checking every file against its checksums; otherwise by
-/// downloading pinned assets and building Keel from the source checkout.
+/// Installs a self-contained runtime built from the source checkout. The
+/// guest images come from the release that `spikes/guest-images.lock` pins
+/// when the checkout's image inputs match it, and are built locally with
+/// Docker otherwise or when `build_images` is set.
 ///
 /// # Errors
 ///
 /// Returns an error for an unsupported host, missing prerequisite, failed
-/// build, release that does not verify, or installation failure.
-pub fn install(prebuilt: Option<&Path>) -> Result<String, CliError> {
+/// build, image that does not match the lock, or installation failure.
+pub fn install(build_images: bool) -> Result<String, CliError> {
     require_supported_host()?;
-    let artifacts = if let Some(release) = prebuilt {
-        let release = fs::canonicalize(release).map_err(io_error)?;
-        verify_release(&release)?;
-        Artifacts::release(&release)
-    } else {
-        let source = source_root()?;
-        println!("Building the runtime from {}", source.display());
-        build_from_source(&source)?;
-        Artifacts::checkout(&source)
+    let source = source_root()?;
+    let plan = crate::guest_images::plan(&source, build_images)?;
+    println!("Building the runtime from {}", source.display());
+    let images = match &plan {
+        crate::guest_images::Plan::Download(lock) => {
+            build_from_source(&source, false)?;
+            crate::guest_images::download(&source, lock)?
+        }
+        crate::guest_images::Plan::Build(reason) => {
+            build_from_source(&source, true)?;
+            match crate::guest_images::compare(&source)? {
+                Some(comparison) => format!("Guest images: built locally ({reason}); {comparison}"),
+                None => format!("Guest images: built locally ({reason})"),
+            }
+        }
     };
+    println!("{images}");
+    let artifacts = Artifacts::checkout(&source);
     let linux = cfg!(target_os = "linux");
 
     let home = home_directory()?;
@@ -188,58 +169,17 @@ pub fn install(prebuilt: Option<&Path>) -> Result<String, CliError> {
     ))
 }
 
-/// Checks that an unpacked release is for this host and that every file under
-/// `bin/` and `images/` is listed in its `SHA256SUMS` with a matching digest,
-/// so nothing unverified is installed.
-fn verify_release(release: &Path) -> Result<(), CliError> {
-    let platform = fs::read_to_string(release.join("PLATFORM"))
-        .map_err(|error| CliError::new(format!("release has no PLATFORM file: {error}")))?;
-    if platform.trim() != release_platform() {
-        return Err(CliError::new(format!(
-            "this release is for {}, and this host is {}",
-            platform.trim(),
-            release_platform()
-        )));
-    }
-    let sums = fs::read_to_string(release.join("SHA256SUMS"))
-        .map_err(|error| CliError::new(format!("release has no SHA256SUMS: {error}")))?;
-    let mut listed = std::collections::BTreeSet::new();
-    for line in sums.lines().filter(|line| !line.is_empty()) {
-        let (expected, name) = line
-            .split_once("  ")
-            .ok_or_else(|| CliError::new(format!("malformed SHA256SUMS line: {line}")))?;
-        let relative = Path::new(name.strip_prefix("./").unwrap_or(name));
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err(CliError::new(format!("unsafe path in SHA256SUMS: {name}")));
-        }
-        let actual = sha256_file(&release.join(relative))?;
-        if actual != expected {
-            return Err(CliError::new(format!(
-                "{name} does not match its checksum: expected {expected}, got {actual}"
-            )));
-        }
-        listed.insert(relative.to_path_buf());
-    }
-    for directory in ["bin", "images"] {
-        for entry in fs::read_dir(release.join(directory)).map_err(io_error)? {
-            let path = entry.map_err(io_error)?.path();
-            let relative = path.strip_prefix(release).map_err(io_error)?;
-            if !listed.contains(relative) {
-                return Err(CliError::new(format!(
-                    "release file is not in SHA256SUMS: {}",
-                    relative.display()
-                )));
-            }
-        }
-    }
-    Ok(())
+/// The digest of the guest image's inputs in the source checkout, which the
+/// release workflow records in `spikes/guest-images.lock`.
+///
+/// # Errors
+///
+/// Returns an error when the checkout is not found or cannot be read.
+pub fn image_inputs() -> Result<String, CliError> {
+    crate::guest_images::inputs_digest(&source_root()?)
 }
 
-fn sha256_file(path: &Path) -> Result<String, CliError> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, CliError> {
     use std::io::Read as _;
     let mut file = fs::File::open(path)
         .map_err(|error| CliError::new(format!("{}: {error}", path.display())))?;
@@ -459,8 +399,9 @@ fn user_id() -> Result<String, CliError> {
 }
 
 /// Checks the build prerequisites, then fetches the pinned assets and builds
-/// Keel and its guest image from the checkout.
-fn build_from_source(source: &Path) -> Result<(), CliError> {
+/// Keel from the checkout, and its guest image when `images` is set. Docker
+/// is needed only for the guest image.
+fn build_from_source(source: &Path, images: bool) -> Result<(), CliError> {
     let linux = cfg!(target_os = "linux");
     let programs: &[&str] = if linux {
         &[
@@ -480,17 +421,21 @@ fn build_from_source(source: &Path) -> Result<(), CliError> {
             "tar",
         ]
     };
-    for program in programs {
+    for program in programs
+        .iter()
+        .filter(|program| images || **program != "docker")
+    {
         if find_program(program).is_none() {
             return Err(CliError::new(format!(
                 "required setup program is missing: {program}"
             )));
         }
     }
-    if !Command::new("docker")
-        .arg("info")
-        .output()
-        .is_ok_and(|output| output.status.success())
+    if images
+        && !Command::new("docker")
+            .arg("info")
+            .output()
+            .is_ok_and(|output| output.status.success())
     {
         return Err(CliError::new("Docker is installed but is not running"));
     }
@@ -524,7 +469,14 @@ libcap-ng-dev (Debian, Ubuntu) or libseccomp-devel and libcap-ng-devel (Fedora)"
             "spikes/build-vz-runtime.sh",
         ]
     };
-    for script in scripts {
+    // The guest kernel and image come from the release when downloaded.
+    for script in scripts.iter().filter(|script| {
+        images
+            || !matches!(
+                **script,
+                "spikes/fetch-guest-kernel.sh" | "spikes/build-phase1-image.sh"
+            )
+    }) {
         run_script(source, script)?;
     }
 
@@ -688,9 +640,21 @@ pub fn apply_runtime_config(command: &mut Command) -> Result<(), CliError> {
 fn runtime_config() -> Result<Option<RuntimeConfig>, CliError> {
     let path = config_path()?;
     match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| CliError::new(format!("{}: {error}", path.display()))),
+        Ok(bytes) => serde_json::from_slice::<RuntimeConfig>(&bytes)
+            .map_err(|error| CliError::new(format!("{}: {error}", path.display())))
+            .and_then(|config| {
+                // A newer setup may have written fields this build would
+                // ignore, so another version is refused, not read in part.
+                if config.version == CONFIG_VERSION {
+                    Ok(Some(config))
+                } else {
+                    Err(CliError::new(format!(
+                        "{}: configuration version {} is not {CONFIG_VERSION}; rerun `keel setup`",
+                        path.display(),
+                        config.version
+                    )))
+                }
+            }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(CliError::new(format!("{}: {error}", path.display()))),
     }
@@ -730,8 +694,8 @@ fn source_root() -> Result<PathBuf, CliError> {
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     canonical_source(&built).map_err(|_| {
         CliError::new(
-            "this keel was not built from a checkout on this host; install a release with \
-             `keel setup --prebuilt RELEASE_DIR`, or set KEEL_SOURCE_DIR to a Keel checkout",
+            "this keel was not built from a checkout on this host; run `keel setup` from a \
+             Keel checkout, or set KEEL_SOURCE_DIR to one",
         )
     })
 }
@@ -1241,35 +1205,12 @@ fn check_guest_kernel(report: &mut CheckReport, kernel: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CONFIG_VERSION, CheckReport, RuntimeConfig, install_launcher, release_platform,
-        sha256_file, source_root, verify_release,
-    };
+    use super::{CONFIG_VERSION, CheckReport, RuntimeConfig, install_launcher, source_root};
     use std::{
-        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
-
-    fn release_fixture() -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("keel-release-{nonce:x}"));
-        fs::create_dir_all(root.join("bin")).unwrap();
-        fs::create_dir_all(root.join("images")).unwrap();
-        fs::write(root.join("bin/keel"), "launcher").unwrap();
-        fs::write(root.join("images/vmlinuz-virt"), "kernel").unwrap();
-        fs::write(root.join("PLATFORM"), format!("{}\n", release_platform())).unwrap();
-        let mut sums = String::new();
-        for name in ["bin/keel", "images/vmlinuz-virt"] {
-            let _ = writeln!(sums, "{}  ./{name}", sha256_file(&root.join(name)).unwrap());
-        }
-        fs::write(root.join("SHA256SUMS"), sums).unwrap();
-        root
-    }
 
     /// KSR-049: the source is the checkout this binary was built from, not one
     /// found above the working directory.
@@ -1281,37 +1222,6 @@ mod tests {
         let checkout =
             fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap();
         assert_eq!(source_root().unwrap(), checkout);
-    }
-
-    #[test]
-    fn a_release_installs_only_when_every_file_verifies() {
-        let release = release_fixture();
-        assert!(verify_release(&release).is_ok());
-
-        fs::write(release.join("images/vmlinuz-virt"), "tampered").unwrap();
-        let error = verify_release(&release).unwrap_err().to_string();
-        assert!(error.contains("does not match its checksum"), "{error}");
-        fs::remove_dir_all(&release).unwrap();
-
-        let release = release_fixture();
-        fs::write(release.join("bin/extra"), "unlisted").unwrap();
-        let error = verify_release(&release).unwrap_err().to_string();
-        assert!(error.contains("not in SHA256SUMS"), "{error}");
-        fs::remove_dir_all(&release).unwrap();
-
-        let release = release_fixture();
-        let mut sums = fs::read_to_string(release.join("SHA256SUMS")).unwrap();
-        let _ = writeln!(sums, "{}  ../outside", "0".repeat(64));
-        fs::write(release.join("SHA256SUMS"), sums).unwrap();
-        let error = verify_release(&release).unwrap_err().to_string();
-        assert!(error.contains("unsafe path"), "{error}");
-        fs::remove_dir_all(&release).unwrap();
-
-        let release = release_fixture();
-        fs::write(release.join("PLATFORM"), "plan9-mips\n").unwrap();
-        let error = verify_release(&release).unwrap_err().to_string();
-        assert!(error.contains("this release is for plan9-mips"), "{error}");
-        fs::remove_dir_all(&release).unwrap();
     }
 
     #[test]

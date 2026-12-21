@@ -14,5 +14,8 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 mv "$temporary" "$output"
 "$output" --version
-"$deno" run --quiet --allow-run="$output" \
+# `cargo run` sets LD_LIBRARY_PATH on Linux, and Deno refuses to spawn a
+# child with it set unless it holds every run permission. The renderer needs
+# no library path, so the test runs without it.
+env -u LD_LIBRARY_PATH "$deno" run --quiet --allow-run="$output" \
     "$repo_root/spikes/test-xterm-renderer.ts" "$output"

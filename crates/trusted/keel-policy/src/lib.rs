@@ -27,6 +27,7 @@ const POLICIES: &str = include_str!("../policy/default/policies.cedar");
 const DEFAULT_ARTIFACT_HASH: &str =
     "a990d884d19fab84b67b4b403d37fb938d3f120b41580694b245d87ddb09b50b";
 const HASH_DOMAIN: &[u8] = b"keel-policy-v1\0";
+const RELEASED_SCHEMAS: &str = include_str!("../policy/released-schemas.sha256");
 
 /// Returns the digest pinned for Keel's built-in default policy artifact.
 ///
@@ -273,11 +274,31 @@ impl StatefulPolicy {
         artifact: &PolicyArtifact,
         retain_builtin_baseline: bool,
     ) -> Result<Self, PolicyError> {
-        Self::from_sources(
-            &artifact.schema,
-            &artifact.policies,
-            retain_builtin_baseline,
-        )
+        Self::from_released(artifact, retain_builtin_baseline, RELEASED_SCHEMAS)
+    }
+
+    /// An artifact names the schema it was accepted under by carrying its
+    /// text, and that text must be one a release shipped. Its policies are
+    /// then validated and evaluated under the built-in schema, which only
+    /// grows, so a context field added later does not break them.
+    fn from_released(
+        artifact: &PolicyArtifact,
+        retain_builtin_baseline: bool,
+        released: &str,
+    ) -> Result<Self, PolicyError> {
+        let schema_hash = hex_hash(&digest_bytes(artifact.schema.as_bytes()));
+        if !released
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .any(|listed| listed == schema_hash)
+        {
+            return Err(PolicyError(format!(
+                "policy artifact schema {schema_hash} is not one a Keel release shipped"
+            )));
+        }
+        let mut policy = Self::from_sources(SCHEMA, &artifact.policies, retain_builtin_baseline)?;
+        policy.artifact_hash = artifact.hash;
+        Ok(policy)
     }
 
     fn from_sources(
@@ -805,10 +826,13 @@ fn hash_sources(schema: &str, policies: &str) -> ArtifactHash {
     framed.extend_from_slice(schema.as_bytes());
     framed.extend_from_slice(&(policies.len() as u64).to_be_bytes());
     framed.extend_from_slice(policies.as_bytes());
-    let hash = digest(&SHA256, &framed);
-    let mut bytes = [0_u8; 32];
-    bytes.copy_from_slice(hash.as_ref());
-    ArtifactHash(bytes)
+    ArtifactHash(digest_bytes(&framed))
+}
+
+fn digest_bytes(bytes: &[u8]) -> [u8; 32] {
+    let mut output = [0_u8; 32];
+    output.copy_from_slice(digest(&SHA256, bytes).as_ref());
+    output
 }
 
 fn hex_hash(bytes: &[u8; 32]) -> String {
@@ -1062,3 +1086,7 @@ mod review_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/schema_growth.rs"]
+mod schema_growth_tests;

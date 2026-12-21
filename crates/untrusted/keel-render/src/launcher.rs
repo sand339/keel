@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt as _,
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
 };
 use unicode_width::UnicodeWidthChar as _;
@@ -828,14 +828,42 @@ fn visible_tail(value: &str, limit: usize) -> String {
 }
 
 fn save_selection(path: &Path, selection: &Selection) -> io::Result<()> {
-    let mut output = OpenOptions::new()
+    let mut output = match OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
+        .open(path)
+    {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => existing_result(path)?,
+        opened => opened?,
+    };
     serde_json::to_writer(&mut output, selection).map_err(io::Error::other)?;
     output.write_all(b"\n")?;
     output.sync_all()
+}
+
+/// Opens the empty result file that the runtime created in advance.
+///
+/// On Linux the sandbox can bind only a file that exists, so the runtime
+/// creates the result before the launcher starts. Write only into that empty
+/// regular file, and refuse a link or a file that already holds a result.
+fn existing_result(path: &Path) -> io::Result<fs::File> {
+    let before = fs::symlink_metadata(path)?;
+    if !before.file_type().is_file() || before.len() != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "the start-screen result file is not an empty regular file",
+        ));
+    }
+    let output = OpenOptions::new().write(true).open(path)?;
+    let after = output.metadata()?;
+    if (after.dev(), after.ino()) != (before.dev(), before.ino()) || after.len() != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "the start-screen result file changed while it was opened",
+        ));
+    }
+    Ok(output)
 }
 
 /// Runs the display-only Keel workspace launcher.
@@ -1127,6 +1155,57 @@ mod tests {
                 "entry": null
             })
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_selection_fills_the_empty_result_the_runtime_created() {
+        let root = temporary_directory();
+        let result = root.join("selection.json");
+        fs::write(&result, b"").unwrap();
+        let mut output = Vec::new();
+        run_launcher(
+            b"\r\rdemo-project\r".as_slice(),
+            &mut output,
+            24,
+            80,
+            &root,
+            &root.join("workspaces"),
+            &result,
+        )
+        .unwrap();
+        let selection =
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&result).unwrap()).unwrap();
+        assert_eq!(selection["workspace"]["value"], "demo-project");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_selection_never_overwrites_a_result_or_follows_a_link() {
+        let root = temporary_directory();
+        let written = root.join("written.json");
+        fs::write(&written, b"{}").unwrap();
+        let link = root.join("link.json");
+        let target = root.join("target.json");
+        fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        for result in [&written, &link] {
+            let mut output = Vec::new();
+            assert!(
+                run_launcher(
+                    b"\r\rdemo-project\r".as_slice(),
+                    &mut output,
+                    24,
+                    80,
+                    &root,
+                    &root.join("workspaces"),
+                    result,
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(fs::read(&written).unwrap(), b"{}");
+        assert!(fs::read(&target).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,0 +1,331 @@
+---
+title: Using Keel
+description: Install Keel, connect a model, start a session, answer approvals, and check what a run did.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+This page covers the common tasks. Every command and option is listed in the
+[command reference](/keel/reference/). For every field and error message, read the
+[full usage guide](https://github.com/sand339/keel/blob/main/docs/USAGE.md)
+in the repository.
+
+## Install Keel
+
+Keel builds from source. Pick your platform:
+
+<Tabs syncKey="platform">
+<TabItem label="macOS">
+
+Keel needs an Apple silicon Mac with the Xcode Command Line Tools and the Rust
+toolchain that `rust-toolchain.toml` selects.
+
+```sh
+xcode-select --install
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Docker Desktop must be running during setup. It builds the guest image.
+
+</TabItem>
+<TabItem label="Ubuntu">
+
+Keel needs Ubuntu 24.04 or later on x86_64, with KVM. Install the build
+dependencies and add your user to the `kvm` and `docker` groups:
+
+```sh
+sudo apt-get install -y build-essential pkg-config bubblewrap docker.io \
+	libseccomp-dev libcap-ng-dev
+sudo usermod -aG kvm,docker "$USER"
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Log in again after `usermod`. On Ubuntu 23.10 and later, `keel doctor`
+detects the user-namespace restriction that bubblewrap hits and prints the
+one-line fix. ARM64 Linux is tested only in a nested VM.
+
+</TabItem>
+</Tabs>
+
+Then clone a release tag, check its signature, and build. The repository
+README explains
+[which signers file to keep](https://github.com/sand339/keel#install-a-release).
+
+```sh
+git clone --branch vX.Y.Z https://github.com/sand339/keel.git && cd keel
+git -c gpg.ssh.allowedSignersFile="$HOME/keel-release.signers" tag -v vX.Y.Z
+cargo run -p keel-cli --bin keel -- setup
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+`keel setup` builds the host side and the guest images from the checkout.
+Releases ship no prebuilt images. A first setup takes about 7 minutes.
+
+## Verify the installation
+
+```sh
+keel doctor
+```
+
+`keel doctor` checks the kernel, the guest images, the relays, the renderer,
+and your platform. It warns if no model credential is set yet, which the next
+step fixes. You need one: an Anthropic API key, an OpenRouter key, or Amazon
+Bedrock access.
+
+## Connect a model
+
+The quickest way is the guided setup:
+
+```sh
+keel init
+```
+
+`keel init` asks where each credential should come from: the macOS Keychain, a
+Linux keyring, `pass`, 1Password, Bitwarden, an environment variable, or any
+command that prints the key. It writes `~/.keel/sources.json`, which names the
+commands and holds no secret. Keel runs those commands on the host at launch,
+and the credential never enters the guest.
+
+To use environment variables instead, set one of these before you start:
+
+```sh
+# Anthropic
+export ANTHROPIC_API_KEY='...'
+
+# Amazon Bedrock, with credentials from an AWS profile
+export KEEL_MODEL_PROVIDER=bedrock
+export AWS_REGION=us-west-2
+export KEEL_AWS_CREDENTIAL_PROCESS='aws configure export-credentials --profile PROFILE --format process'
+
+# OpenRouter, pinned to one model for the run
+export OPENROUTER_API_KEY='sk-or-...'
+```
+
+For OpenRouter, name the model when you start: `keel mux --auth openrouter
+--model anthropic/claude-sonnet-4.6`. Keel pins every model request in the run
+to that model.
+
+Keel does not reuse a Claude Code login on the host. A host login does not
+count as a model credential.
+
+## Start a session
+
+Run the launcher from the directory you want the agent to work in:
+
+```sh
+keel mux
+```
+
+Pick a profile: Claude Code in the microVM, a V8 script in the microVM, or a V8
+script in the host sandbox. Choose **Use this directory**, or pass
+`--workspace /path/to/project`. Put Keel options before `--` and harness
+options after it:
+
+```sh
+keel mux --cpus 4 --memory 8 -- --verbose
+```
+
+To start Claude Code directly without the launcher, run `keel run claude`.
+
+Before a session with extra authority starts, Keel shows a trusted admission
+screen. It lists what the run may do: hosts, branches, registries, the model,
+the token ceiling, and the workspace state. Type `APPROVE` to start the run.
+
+The host V8 sandbox is a lower-assurance profile. It runs only on macOS. It
+needs `--allow isolation:v8-sandboxed` and a typed `HOST V8` confirmation.
+
+## Give the run what the task needs
+
+Each `--allow` grant widens what the run may do without a prompt. Grants never
+override structural refusals, `deny:` rules, budgets, or provenance.
+
+```sh
+keel run --allow egress:api.example.com \
+	--allow registry:npm \
+	--allow push:ref:refs/heads/agent/* \
+	--allow pr:create --allow pr:target:main \
+	claude
+```
+
+The grants you use most:
+
+| Grant | Admits |
+| --- | --- |
+| `egress:HOST` | HTTPS to one host |
+| `registry:NAME` | A package registry, such as `npm`, `pypi`, or `cargo` |
+| `push:branch` | Pushes to ordinary feature branches |
+| `push:ref:refs/heads/PATTERN` | Pushes only to matching branches. A trailing `*` matches any suffix |
+| `pr:create` with `pr:target:BRANCH` | Pull requests against one base branch |
+| `pr:draft` | Draft pull requests without a prompt, to a private origin only, at most three per run |
+| `deny:force-push` | Refuses force pushes outright |
+| `workspace:own` | Declares the repository yours, so the run starts at a higher provenance rank |
+
+Start narrow. If a run keeps asking for the same thing, the
+[approvals report](#turn-prompts-into-a-policy) suggests the grant.
+
+### Work in your own repository
+
+`--allow workspace:own` tells Keel that you trust the committed `HEAD`. The
+agent works in a clean clone of that `HEAD`, with no untracked files, other
+branches, or stashes. Keel leaves your working directory alone. When the run
+ends, Keel prints the command that fetches the agent's commits:
+
+```sh
+git fetch ~/.keel/sessions/SESSION/workspace HEAD:keel/SESSION
+```
+
+## Answer an approval
+
+When an action needs you, the terminal shows a notice:
+
+```text
+KEEL APPROVAL PENDING - Ctrl-] or Ctrl-A /approve
+```
+
+Press `Ctrl-]` to open the trusted approval screen. If your terminal captures
+`Ctrl-]`, press `Ctrl-A`, type `/approve`, and press Enter.
+
+The trusted screen shows the action from the kernel's own record: the method,
+the host, the path, the provenance, and the reason it needs you. Text that came
+from the workload, such as a diff or a pull-request body, sits behind a `│`
+gutter so it cannot pass for the screen's own lines.
+
+- Press `A` to approve this one action, once.
+- Press `G`, when offered, to grant this host, port, and method for 15 minutes
+  or 64 requests.
+- Type the challenge text, when shown, to approve a high-risk action.
+- Press Escape to deny.
+
+The notice in the ordinary terminal is a pointer, not the prompt. The workload
+can draw an identical one. Only the screen behind `Ctrl-]` can approve.
+
+A prompt expires after 4 minutes 45 seconds. If one expires, ask the agent to
+retry the action.
+
+### Run without prompts
+
+To bound how often a run can stop for you, set a prompt cap:
+
+```sh
+keel run --max-prompts 5 claude
+keel run --unattended claude
+```
+
+After the cap, Keel refuses every action that would need a prompt.
+`--unattended` allows no prompts at all, so only what you admitted at launch or
+in a policy goes through.
+
+## Turn prompts into a policy
+
+After a few sessions, ask Keel which prompts you keep answering:
+
+```sh
+keel report --approvals
+keel report --approvals --draft-policy .keel/approvals.draft.json
+```
+
+The report counts the approvals per host, branch, and pull-request base, and
+suggests the grant that would have admitted each one. `--draft-policy` writes
+those grants into a policy draft. Review it, then accept it by its hash:
+
+```sh
+keel policy show .keel/approvals.draft.json
+keel policy accept .keel/approvals.draft.json --hash HASH --output .keel/policy.json
+keel mux --policy .keel/policy.json
+```
+
+You can also write a policy in plain language and compile it:
+
+```sh
+keel policy compile --text "Allow HTTPS to api.example.com and require approval for Git push." \
+	--output .keel/policy.draft.json
+```
+
+The compiler is untrusted. It produces Cedar, Rego, and Rust forms of the same
+rule and checks that they agree. A draft authorizes nothing until you accept
+its exact hash.
+
+## Keep a session running
+
+`keel mux` keeps sessions alive when you detach. Press `Ctrl-A` for its
+commands:
+
+| Command | Effect |
+| --- | --- |
+| `/approve` | Open the trusted approval screen |
+| `/new` | Start another session tab |
+| `/tab` | Switch tabs |
+| `/close` | Close the current tab |
+| `/resume` | Resume a known session |
+| `/detach` | Leave the mux without stopping sessions |
+| `/floor-lift [rank]` | Ask to raise the live provenance floor |
+
+Outside the mux, start with `keel run --keep-alive claude`, then use
+`keel attach SESSION` and `keel stop SESSION`. Closing the terminal window
+detaches the session, the same as `/detach`. `keel stop` returns after the
+session has sealed its audit chain, ended its processes, and written a signed
+teardown receipt. A detached session with no output for 12 hours stops itself
+the same way.
+
+## Confine a run to a target
+
+A scoped run reaches only the hosts you declare, and Keel refuses everything
+else without a prompt. Use it to reproduce a report against its target, or to
+validate a finding with no network at all:
+
+```sh
+keel mux --profile scoped --scope '*.target.example' --exclude admin.target.example
+keel mux --profile scoped --report report.md
+keel mux --workspace ~/src/app --profile scoped --scope none
+```
+
+`--report` proposes the hosts that a report links to. Check that list on the
+admission screen, because it includes every link, documentation links too.
+`*.host` matches subdomains only, so list the apex on its own.
+
+The guest has a headless Chromium. The agent drives it as the `browser` MCP
+server, and you can drive it from a guest shell with `agent-browser`. To run
+untrusted code without letting it change your files, add
+`--ephemeral-workspace`. The guest then reads the workspace, and its writes
+stay in guest memory.
+
+## Check what a run did
+
+```sh
+keel status SESSION
+keel audit verify /path/to/audit.ndjson /path/to/audit.key
+keel report /path/to/audit.ndjson /path/to/audit.key
+keel report --html SESSION --out report.html
+```
+
+`keel status` shows the session state, what the run was admitted with, and
+whether its teardown receipt verifies. `keel audit verify` checks the signed
+chain and reports whether it is sealed and complete. `keel report` summarizes
+the decisions.
+
+`keel report --html` writes the session as one page to open in a browser. It
+shows what the run was admitted with, each prompt with its decision, the rules
+that stopped it and the process that asked, each refusal, the boundaries in
+force, and the teardown checks. A Prompt rate section gives the prompts per
+session across the named sessions, grouped by the rules that stopped them. A
+Policy section lists the grants that would have removed your prompts and the commands to draft and accept them in the
+terminal. Name two or more sessions to get suggestions. Keel refuses a chain
+that fails authentication. The page loads nothing
+and runs no script. It is a view you can edit, so check the chain with
+`keel audit verify` before you rely on it.
+
+If a run crashed, `keel recover SESSION` releases what the crashed run's
+authenticated record names. `keel doctor` lists sessions that still need
+recovery.
+
+To look across many sessions, `keel export` writes OpenTelemetry traces and
+`keel index` builds a local SQLite index for `keel query`. Both include guest
+events, which are the guest's own claims and not audit evidence. Check any
+finding against the chain with `keel audit verify`.
+
+## Set a token budget
+
+Each run has a model token ceiling of 20,000,000 tokens by default. Set a
+lower ceiling with `--model-token-budget N`. A higher one appears on the
+admission screen for you to approve. Keel does not cap dollar spend, so set a
+spend limit with your provider.

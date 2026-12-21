@@ -7,7 +7,7 @@
 //! events are counted as dropped instead of slowing the workload. Like the
 //! connection origins, every event is the guest's claim (PLAN D68).
 
-use keel_mcp::telemetry::{GuestEvent, TELEMETRY_VSOCK_PORT};
+use keel_mcp::telemetry::{GuestEvent, TELEMETRY_VSOCK_PORT, TOOL_SOCKET, acceptable_tool_event};
 use std::{
     collections::HashSet,
     ffi::CString,
@@ -61,6 +61,12 @@ pub fn start() {
     thread::spawn(move || {
         if let Err(error) = watch_processes(&processes) {
             eprintln!("[keel-init] process events unavailable: {error}");
+        }
+    });
+    let tools = queue.clone();
+    thread::spawn(move || {
+        if let Err(error) = watch_tool_calls(&tools) {
+            eprintln!("[keel-init] tool-call events unavailable: {error}");
         }
     });
     thread::spawn(move || {
@@ -120,6 +126,31 @@ fn stream(receiver: &Receiver<GuestEvent>, dropped: &AtomicU64) -> io::Result<()
             write_event(&mut host, &GuestEvent::Dropped { count: lost })?;
         }
         host.flush()?;
+    }
+}
+
+/// Receives the harness hook's tool calls (PLAN D116). Any workload process
+/// can send here, so only a bounded tool-call event is taken; a forged
+/// process or file event is discarded.
+fn watch_tool_calls(queue: &Queue) -> io::Result<()> {
+    use std::os::unix::{fs::PermissionsExt as _, net::UnixDatagram};
+    let socket = std::path::Path::new(TOOL_SOCKET);
+    let directory = socket
+        .parent()
+        .ok_or_else(|| io::Error::other("tool socket has no directory"))?;
+    fs::create_dir_all(directory)?;
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o755))?;
+    let _ = fs::remove_file(socket);
+    let receiver = UnixDatagram::bind(socket)?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o666))?;
+    let mut datagram = [0_u8; keel_mcp::telemetry::MAX_EVENT_LINE];
+    loop {
+        let length = receiver.recv(&mut datagram)?;
+        if let Ok(event) = serde_json::from_slice::<GuestEvent>(&datagram[..length])
+            && acceptable_tool_event(&event)
+        {
+            queue.push(event);
+        }
     }
 }
 

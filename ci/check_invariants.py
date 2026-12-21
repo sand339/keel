@@ -84,14 +84,24 @@ CRATE_BUDGETS = {
     # D107: a dotless host the operator did not admit is refused without a
     # prompt.
     # D108: the registry host list moved to keel-provenance (-12).
-    "keel-kernel": 6_120,
+    # D109: an audit event carries a network target's host:port (+5).
+    # D110: a never-tier reason refuses with no prompt, and a budget refusal
+    # names the budget at either stage (+14).
+    # D111: a gated action records the grant that would admit it (+34).
+    # D112: a push wants push:branch with its push:ref grants (+4).
+    # D113: CappedGate bounds a run's prompts (+41).
+    # D114: the draft pull request contract and what it reads (+111).
+    # D114 review: stricter links, the cap taken at begin, pushes counted on
+    # their report; D115: used grants on each ungated action (+58).
+    # D124: the context log is gone; registry writes gate (-41).
+    "keel-kernel": 6_349,
     # D22, D23, D25, and D28 moved 211 unclaimed lines from this evaluator-only
     # crate.
     # D31: immutable built-in restrictions beneath accepted policy.
     # D39 changes the repeated-denial rule to consume exact-scope window facts.
     # D82: the extraction schema grammar, its validator, and the hash-bound bundle.
     # D83: the extraction schema module moved to keel-provenance.
-    "keel-policy": 867,
+    "keel-policy": 888,
     # D18 moved 100 lines from here to keel-secrets for explicit provider
     # selection, D20 another 100 to keel-input, D23 another 25, and D25 another
     # 30, and D28 another 3. The surplus is still the one D15 named: sized for the vertex-fork
@@ -113,7 +123,12 @@ CRATE_BUDGETS = {
     # KSR-042: a new ref is compared with the admitted HEAD.
     # D108: the shared registry table, read by the launcher and held to reads
     # by the kernel; ten registries (+63).
-    "keel-provenance": 2_249,
+    # D110: the one grant parser for the runtime, both compilers, and the
+    # launcher, and the table of reason tiers (+197).
+    # D114: the pr:draft grant and the facts its contract reads (+13).
+    # D120: floor.json names its format and a newer one is refused (+12).
+    # D124: the intent:registry-write reason (+1).
+    "keel-provenance": 2_472,
     # D22-D25 moved 160 lines of unused headroom to the kernel and input path;
     # D28 moved the remaining 3.
     # D31: public-key audit verification without persisted signing material.
@@ -135,7 +150,13 @@ CRATE_BUDGETS = {
     # and its Debug output no longer lists them.
     # keel init, step 2: standard base64 exposed for the push credential.
     # D104: model accounting records no cost.
-    "keel-audit": 1_481,
+    # D109: an answered egress gate records its host:port (+14).
+    # D111: the audit record carries the wanted grant (+8).
+    # D115: and the grants that admitted an ungated action (+2).
+    # D120: a chain names its format in its first record (+17).
+    # D124: the kernel.model-context writer is gone (-34).
+    # D126: a redaction value has a minimum length (+7).
+    "keel-audit": 1_495,
     # D16 moved 200 lines here from keel-input for the eventstream usage decoder.
     # The trusted input path is complete, so its surplus was sized for work that
     # Phase 2 has since finished. D17 then added 700 with no donor at all: SigV4
@@ -176,7 +197,11 @@ CRATE_BUDGETS = {
     # authorized host and rewritten to origin form (KSR-047 had refused it).
     # D97: the refusal of an authorized request is reported to the kernel.
     # D104: the tariff table and the OpenRouter price snapshot are gone.
-    "keel-secrets": 3_975,
+    # D121: the sources file refuses a field this build does not know (+15).
+    # D124: the context block digests are gone (-131).
+    # D126: a credential too short to mask stops the run and says why (+6).
+    # D128: an Anthropic access token is sent only as a bearer token (+14).
+    "keel-secrets": 4_235,
     # D20 added 100 from keel-provenance for the display seam tracker: the trusted
     # terminal owner has to know where a sequence or character ends before it
     # writes a notice into the guest's stream or resumes one after a takeover.
@@ -247,7 +272,13 @@ CRATE_BUDGETS = {
     # keel init, step 2: the push scope read from the workspace's origin,
     # shown at admission, and passed to credential custody.
     # D104: admission shows a token ceiling and no cost ceiling or tariff.
-    "keel-input": 5_451,
+    # D110: capabilities are parsed by keel-provenance's grant parser (-44).
+    # D113: --max-prompts and --unattended reach the gate, screen, and manifest (+13).
+    # D114: pr:draft names the origin, and the screen states the CI risk (+21).
+    # D115: the manifest says the audit records used grants (+1).
+    # D120: the accepted-heads ledger names its format (+8).
+    # D126: the launcher's result path is resolved for its sandbox (+3).
+    "keel-input": 5_453,
 }
 SENSITIVE_TYPES = {
     "keel-secrets": [

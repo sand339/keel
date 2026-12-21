@@ -121,7 +121,11 @@ if [ -r /run/keel/terminal-size ] &&
     rows=$file_rows
     columns=$file_columns
 fi
-export TERM=${TERM:-xterm-256color}
+# tmux's own terminal is Keel's xterm-headless renderer, whatever the
+# operator's terminal is. Init inherits TERM=linux from the kernel, and with
+# that tmux drew 8 colors, showed italics as reverse video, and with no UTF-8
+# locale replaced every non-ASCII character with `_`.
+export TERM=xterm-256color LANG=C.UTF-8
 refresh_tmux_when_ready &
 # Everything the operator's terminal runs, from tmux down to the harness and
 # its tools, is confined: UID 0 without capabilities, Landlock, seccomp, and a
@@ -135,4 +139,4 @@ trap - EXIT
 exec /usr/local/bin/keel-mcp-guest supervise -- \
     /usr/local/bin/keel-mcp-guest terminal 5003 "$rows" "$columns" \
     /usr/local/bin/keel-mcp-guest confine -- \
-    /usr/bin/tmux -f /etc/keel/tmux.conf -L keel new-session -A -s keel /run/keel/launch
+    /usr/bin/tmux -u -f /etc/keel/tmux.conf -L keel new-session -A -s keel /run/keel/launch

@@ -37,7 +37,7 @@ REPO = Path(__file__).resolve().parent.parent
 # trusted runtime or its own command. The orphan faults below cannot happen
 # there, so each Linux case checks that nothing outlives the run instead.
 LINUX = sys.platform == "linux"
-INSTALLED = Path.home() / ".local/share/keel"
+INSTALLED = Path(os.environ.get("KEEL_INSTALL_DIR") or Path.home() / ".local/share/keel")
 
 # Ignores the signals teardown sends first. The orphan-member variant forks a
 # member and lets the leader exit once launchd has adopted it, that is, once

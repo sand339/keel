@@ -45,9 +45,20 @@ impl OwnWorkspace {
         let ledger = state_root
             .join("accepted-heads")
             .join(format!("{name}.json"));
+        // A ledger entry v0.1.x wrote has no version and is version 1. One
+        // this build cannot read in full counts as no acceptance, so the
+        // operator reviews the workspace again rather than trusting it.
         let accepted = fs::read(&ledger)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .filter(|value| {
+                value.as_object().is_some_and(|entry| {
+                    entry
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "version" | "commit" | "root"))
+                        && entry.get("version").is_none_or(|version| version == 1)
+                })
+            })
             .and_then(|value| value["commit"].as_str().map(str::to_owned))
             .filter(|commit| is_object_id(commit));
         let acceptance = match accepted {
@@ -181,7 +192,7 @@ impl OwnWorkspace {
             .mode(0o600)
             .open(&partial)
             .map_err(|error| error.to_string())?;
-        let body = serde_json::json!({ "commit": self.commit, "root": self.root });
+        let body = serde_json::json!({ "version": 1, "commit": self.commit, "root": self.root });
         file.write_all(body.to_string().as_bytes())
             .and_then(|()| file.sync_all())
             .map_err(|error| error.to_string())?;

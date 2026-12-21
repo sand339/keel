@@ -9,3 +9,7 @@ __pycache__/
 # Signing keys: only the public half, keel-release.pub, is ever committed.
 *.key
 cosign.key
+# Evidence bundles keep each harness's log and each session's audit
+# verification key, which is public: a 64-character Ed25519 public key.
+!/evidence/**/*.log
+!/evidence/**/*.key

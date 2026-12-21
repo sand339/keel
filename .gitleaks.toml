@@ -1,0 +1,11 @@
+# gitleaks' default rules, plus one exception. A signed audit chain's teardown
+# record names the supervisor's Ed25519 public key (`supervisor_key`), which
+# verifies the teardown receipt. It is public by design, and the generic rule
+# reads it as an API key.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public verification keys in Keel audit chains"
+regexTarget = "match"
+regexes = ['''supervisor_key":"[0-9a-f]{64}"''']

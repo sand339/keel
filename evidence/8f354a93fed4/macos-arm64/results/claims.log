@@ -1,0 +1,14 @@
+claims: objective 1: O1-credential-custody, O1-credential-echo, O1-credential-sources
+claims: objective 2: O2-brokered-egress
+claims: objective 3: O3-typed-action, O3-policy-artifact
+claims: objective 4: O4-structural-refusal
+claims: objective 5: O5-provenance, O5-budgets, O5-scoped-run
+claims: objective 6: O6-trusted-prompt, O6-host-v8
+claims: objective 7: O7-exact-approval
+claims: objective 8: O8-audit-chain
+claims: objective 9: O9-trusted-surface
+claims: GAP O1-credential-echo: No live host echoes a credential on request, so the evidence is unit and fuzz tests; E2E shows only that real traffic is not refused or altered.
+claims: GAP O8-audit-chain: A request the trusted proxy refuses as malformed before the kernel is asked, such as an absolute target inside a TLS connection, leaves no record beyond its connection (pinned by eval:destination-confusion).
+claims: GAP O8-audit-chain: A destination the untrusted relay rejects as malformed, such as an IPv6-mapped address, is refused with no audit record (pinned by eval:network-escape).
+claims: GAP O9-trusted-surface: Only I1, the line budgets, has a test that the checker fails on a violation; nothing runs it against a tree that violates I2 to I4.
+claims: 15 claims cover 9 objectives with 110 tests; 4 known gaps

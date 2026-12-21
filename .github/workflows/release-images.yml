@@ -1,0 +1,90 @@
+name: Release images
+
+# Builds the guest images for a release candidate, once per architecture, and
+# attaches them with their lock to a draft release. Run it by hand on the
+# release-candidate commit: the lock must be committed before the signed tag,
+# so the images exist first. Every file gets a build attestation, which
+# `gh attestation verify FILE --repo sand339/keel` checks.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, without the v (for example 0.2.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            image_root: .phase1-x86_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image_root: .phase1
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      KEEL_GUEST_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build the guest kernel and image
+        run: |
+          ./spikes/fetch-guest-kernel.sh
+          ./spikes/build-phase1-image.sh
+      - name: Collect the files setup installs
+        run: |
+          mkdir -p "dist/${{ matrix.arch }}/kernel"
+          for name in kernel/Image kernel/release keel-phase1-rootfs.squashfs keel-phase1-initramfs.cpio.zst; do
+            cp "${{ matrix.image_root }}/$name" "dist/${{ matrix.arch }}/$name"
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: dist/${{ matrix.arch }}/**
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guest-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: guest-*
+          path: dist
+      - name: Write the lock
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          for arch in aarch64 x86_64; do mv "dist/guest-$arch" "dist/$arch"; done
+          inputs=$(cargo run --locked -q -p keel-cli --bin keel -- setup --image-inputs)
+          python3 ci/write-guest-lock.py "$VERSION" "$inputs" \
+            "https://github.com/${{ github.repository }}/releases/download/v$VERSION" dist \
+            > dist/guest-images.lock
+          { echo '```json'; cat dist/guest-images.lock; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach the images and lock to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" \
+            --title "Keel v$VERSION" \
+            --notes "Guest images built from $GITHUB_SHA. Commit guest-images.lock as spikes/guest-images.lock, tag that commit, then publish." \
+            dist/keel-"$VERSION"-guest-* dist/guest-images.lock

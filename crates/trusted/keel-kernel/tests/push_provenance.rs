@@ -333,14 +333,61 @@ fn the_origin_ref_advertisement_before_a_push_does_not_gate_that_push() {
 }
 
 #[test]
-fn only_the_receive_pack_advertisement_of_the_origin_is_exempt() {
+fn a_fetch_from_the_origin_that_found_nothing_new_does_not_gate_the_push() {
+    // PLAN D117. A live run fetched from the origin before pushing. The fetch
+    // found nothing new, so only the upload-pack advertisement came back: the
+    // same ref list as the receive-pack one. Ranked as fetched content, it made
+    // the push gate on `push-after-unowned-host`.
+    let steps = [
+        Step::Request {
+            method: "GET",
+            path: "/example-org/keel-acceptance.git/info/refs?service=git-upload-pack",
+        },
+        Step::Push,
+    ];
+    let (escalations, floor) = run_from_origin(&steps);
+    assert_eq!(
+        floor, 2,
+        "the origin's upload-pack advertisement lowered the floor"
+    );
+    assert_eq!(
+        escalations,
+        vec!["admission:git-push".to_owned()],
+        "the push gated on the origin's ref list"
+    );
+}
+
+#[test]
+fn the_pack_a_fetch_downloads_from_the_origin_still_lowers_the_floor() {
+    // The advertisement lists refs. The pack holds commits someone else may
+    // have written, so it is content the harness read, and its rank keeps the
+    // origin host unowned for `push-after-unowned-host` (stateful_rules.rs).
+    let steps = [
+        Step::Request {
+            method: "GET",
+            path: "/example-org/keel-acceptance.git/info/refs?service=git-upload-pack",
+        },
+        Step::Request {
+            method: "POST",
+            path: "/example-org/keel-acceptance.git/git-upload-pack",
+        },
+    ];
+    let (_, floor) = run_from_origin(&steps);
+    assert_eq!(floor, 0, "the fetched pack did not lower the floor");
+}
+
+#[test]
+fn only_the_ref_advertisements_of_the_origin_are_exempt() {
     // Anything else is content the harness read: another repository's
-    // advertisement, the origin's upload-pack advertisement (a fetch), or a
-    // page on the origin.
+    // advertisement, an advertisement with extra parameters, an unknown
+    // service, or a page on the origin.
     for path in [
         "/example-org/other.git/info/refs?service=git-receive-pack",
-        "/example-org/keel-acceptance.git/info/refs?service=git-upload-pack",
+        "/example-org/other.git/info/refs?service=git-upload-pack",
         "/example-org/keel-acceptance.git/info/refs?service=git-receive-pack&x=1",
+        "/example-org/keel-acceptance.git/info/refs?service=git-upload-pack&x=1",
+        "/example-org/keel-acceptance.git/info/refs?service=git-upload-archive",
+        "/example-org/keel-acceptance.git/info/refs",
         "/example-org/keel-acceptance.git/issues/1",
     ] {
         let (_, floor) = run_from_origin(&[Step::Request {

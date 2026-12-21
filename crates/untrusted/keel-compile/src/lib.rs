@@ -9,6 +9,7 @@ pub use policy::{
     VerificationScenario, load_policy_translation, translate_policy_with_claude,
 };
 
+use keel_provenance::grant::Grant;
 use ring::digest::{SHA256, digest};
 
 /// The hash a run request pins for an extraction schema bundle (PLAN D83),
@@ -52,6 +53,7 @@ const MAX_FIELD_BYTES: usize = 512;
 /// One model-proposed interpretation. This is untrusted until validated and
 /// accepted into a content-hashed artifact.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionPolicyTranslation {
     /// Optional exact GitHub repository in `owner/name` form.
     pub repository: Option<String>,
@@ -80,6 +82,7 @@ pub enum ArtifactStatus {
 
 /// Validated deterministic interpretation of natural-language intent.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Interpretation {
     /// Optional exact GitHub repository in `owner/name` form.
     pub repository: Option<String>,
@@ -95,6 +98,7 @@ pub struct Interpretation {
 
 /// Content-hashed natural-language session policy.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SessionPolicyArtifact {
     /// Stable artifact format identifier.
     pub format: String,
@@ -150,28 +154,17 @@ impl SessionPolicyArtifact {
             .transpose()?;
         let mut capabilities = BTreeSet::new();
         for grant in translation.grants {
-            for grant in expand_registry_grant(&grant)? {
-                capabilities.insert(normalize_capability(&grant)?);
-            }
+            capabilities.extend(session_grants(&grant)?);
         }
         for constraint in translation.constraints {
             capabilities.insert(normalize_constraint(&constraint)?);
         }
         let mut blockers = validate_messages(translation.blockers, "blocker")?;
         let notes = validate_messages(translation.notes, "note")?;
-        let needs_repository = capabilities.iter().any(|capability| {
-            matches!(
-                capability.as_str(),
-                "push:branch" | "pr:create" | "github:read-private-issues"
-            ) || capability.starts_with("push:ref:")
-                || capability.starts_with("pr:target:")
-        });
-        if capabilities
-            .iter()
-            .any(|capability| capability.starts_with("pr:target:"))
-            && !capabilities.contains("pr:create")
-        {
-            blockers.push("pr:target narrows pr:create and requires it".to_owned());
+        let parsed = parsed_grants(&capabilities);
+        let needs_repository = parsed.iter().any(Grant::needs_repository);
+        if let Err(error) = keel_provenance::grant::validate_set(&parsed) {
+            blockers.push(error);
         }
         if needs_repository && repository.is_none() {
             blockers.push(
@@ -430,7 +423,7 @@ interpretation. Return only the schema object.";
 /// invalid structured result.
 pub fn translate_with_claude(source: &str) -> Result<SessionPolicyTranslation, CompileError> {
     validate_source(source)?;
-    let schema = r#"{"type":"object","additionalProperties":false,"properties":{"repository":{"anyOf":[{"type":"string"},{"type":"null"}]},"grants":{"type":"array","items":{"anyOf":[{"enum":["push:branch","pr:create","github:read-private-issues","isolation:v8-sandboxed","workspace:public"]},{"type":"string","pattern":"^egress:[A-Za-z0-9._-]+$"},{"type":"string","pattern":"^registry:[a-z]+$"},{"type":"string","pattern":"^(push:ref:refs/heads/|pr:target:)[A-Za-z0-9._/-]+\\*?$"}]}},"constraints":{"type":"array","items":{"enum":["deny:force-push"]}},"blockers":{"type":"array","items":{"type":"string"}},"notes":{"type":"array","items":{"type":"string"}}},"required":["repository","grants","constraints","blockers","notes"]}"#;
+    let schema = r#"{"type":"object","additionalProperties":false,"properties":{"repository":{"anyOf":[{"type":"string"},{"type":"null"}]},"grants":{"type":"array","items":{"anyOf":[{"enum":["push:branch","pr:create","pr:draft","github:read-private-issues","isolation:v8-sandboxed","workspace:public"]},{"type":"string","pattern":"^egress:[A-Za-z0-9._-]+$"},{"type":"string","pattern":"^registry:[a-z]+$"},{"type":"string","pattern":"^(push:ref:refs/heads/|pr:target:)[A-Za-z0-9._/-]+\\*?$"}]}},"constraints":{"type":"array","items":{"enum":["deny:force-push"]}},"blockers":{"type":"array","items":{"type":"string"}},"notes":{"type":"array","items":{"type":"string"}}},"required":["repository","grants","constraints","blockers","notes"]}"#;
     let mut child =
         Command::new(std::env::var_os("KEEL_POLICY_TRANSLATOR").unwrap_or_else(|| "claude".into()))
             .args([
@@ -703,7 +696,13 @@ fn extract_hosts(source: &str) -> BTreeSet<String> {
                 .split('/')
                 .next()
                 .unwrap_or_default();
-            normalize_host(candidate).ok()
+            Grant::parse(&format!("egress:{candidate}"))
+                .ok()
+                .filter(Grant::in_policy)
+                .and_then(|grant| match grant {
+                    Grant::Egress(host) => Some(host),
+                    _ => None,
+                })
         })
         .collect()
 }
@@ -745,79 +744,11 @@ fn valid_repo_component(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// Branch-scoped grants keep their case, because Git ref names are case
-/// sensitive. They narrow `push:branch` and `pr:create` in the trusted
-/// envelope; the trusted runtime re-validates them.
-pub(crate) fn scoped_grant(value: &str) -> Option<Result<String, CompileError>> {
-    let value = value.trim();
-    let scope = value
-        .strip_prefix("push:ref:refs/heads/")
-        .or_else(|| value.strip_prefix("pr:target:"))?;
-    let body = scope.strip_suffix('*').unwrap_or(scope);
-    let valid = !body.is_empty()
-        && scope.len() <= 200
-        && !body.contains("..")
-        && !body.starts_with('/')
-        && body
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.'));
-    Some(if valid {
-        Ok(value.to_owned())
-    } else {
-        Err(CompileError::new(format!(
-            "invalid branch scope in `{value}`"
-        )))
-    })
-}
-
 /// Registry names a translator may use in `registry:NAME`, as the prompts
 /// list them. A test keeps this in step with `keel_provenance::registry`.
+#[cfg(test)]
 pub(crate) const REGISTRY_NAMES: &str =
     "cargo, npm, pypi, go, rubygems, maven, gradle, nuget, packagist, and hex";
-
-/// Expands a `registry:NAME` grant into that registry's exact `egress:HOST`
-/// grants, so an artifact, its hash, and the operator's acceptance name
-/// hosts, never a name whose meaning a later Keel could change. Any other
-/// grant is returned unchanged.
-pub(crate) fn expand_registry_grant(value: &str) -> Result<Vec<String>, CompileError> {
-    let trimmed = value.trim().to_ascii_lowercase();
-    let Some(name) = trimmed.strip_prefix("registry:") else {
-        return Ok(vec![value.to_owned()]);
-    };
-    let entry = keel_provenance::registry::registry(name).ok_or_else(|| {
-        CompileError::new(format!(
-            "unknown registry `{name}`; known: {REGISTRY_NAMES}"
-        ))
-    })?;
-    Ok(entry
-        .hosts
-        .iter()
-        .map(|host| format!("egress:{host}"))
-        .collect())
-}
-
-fn normalize_capability(value: &str) -> Result<String, CompileError> {
-    if let Some(scope) = scoped_grant(value) {
-        return scope;
-    }
-    let value = value.trim().to_ascii_lowercase();
-    if matches!(
-        value.as_str(),
-        "push:branch"
-            | "pr:create"
-            | "github:read-private-issues"
-            | "isolation:v8-sandboxed"
-            | "workspace:public"
-    ) {
-        return Ok(value);
-    }
-    let Some(host) = value.strip_prefix("egress:") else {
-        return Err(CompileError::new(format!(
-            "unsupported policy grant `{value}`"
-        )));
-    };
-    Ok(format!("egress:{}", normalize_host(host)?))
-}
 
 fn normalize_constraint(value: &str) -> Result<String, CompileError> {
     let value = value.trim().to_ascii_lowercase();
@@ -832,39 +763,55 @@ fn normalize_constraint(value: &str) -> Result<String, CompileError> {
 
 fn normalize_rule(value: &str) -> Result<String, CompileError> {
     if value.trim().to_ascii_lowercase().starts_with("deny:") {
-        normalize_constraint(value)
-    } else {
-        normalize_capability(value)
+        return normalize_constraint(value);
+    }
+    match session_grants(value)?.as_slice() {
+        [grant] => Ok(grant.clone()),
+        _ => Err(CompileError::new(format!(
+            "policy capability `{value}` is not in normal form"
+        ))),
     }
 }
 
-fn normalize_host(value: &str) -> Result<String, CompileError> {
-    let host = value.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty()
-        || host.len() > 253
-        || host == "localhost"
-        || host.parse::<std::net::IpAddr>().is_ok()
-        || host.contains('*')
-        || !host.contains('.')
-        || !host
-            .rsplit('.')
-            .next()
-            .is_some_and(|label| label.bytes().any(|byte| byte.is_ascii_alphabetic()))
-        || host.split('.').any(|label| {
-            label.is_empty()
-                || label.len() > 63
-                || label.starts_with('-')
-                || label.ends_with('-')
-                || !label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+/// Parses one grant a policy may carry into normal text, with a registry
+/// expanded into its exact hosts, so an artifact, its hash, and the operator's
+/// acceptance name hosts, never a name whose meaning a later Keel could change.
+pub(crate) fn policy_grants(value: &str) -> Result<Vec<String>, CompileError> {
+    Grant::parse(value)
+        .map_err(CompileError::new)?
+        .expand()
+        .into_iter()
+        .map(|grant| {
+            if grant.in_policy() {
+                Ok(grant.render())
+            } else {
+                Err(CompileError::new(format!(
+                    "`{}` cannot appear in a policy",
+                    grant.render()
+                )))
+            }
         })
-    {
-        return Err(CompileError::new(format!(
-            "egress grant requires one exact public DNS host, got `{value}`"
-        )));
+        .collect()
+}
+
+/// A v1 grant: any policy grant except `deny:force-push`, which v1 carries
+/// as a constraint.
+fn session_grants(value: &str) -> Result<Vec<String>, CompileError> {
+    let grants = policy_grants(value)?;
+    if grants.iter().any(|grant| grant == "deny:force-push") {
+        return Err(CompileError::new(
+            "deny:force-push is a constraint, not a grant",
+        ));
     }
-    Ok(host)
+    Ok(grants)
+}
+
+/// The parsed form of grants already in normal text.
+pub(crate) fn parsed_grants<'a>(grants: impl IntoIterator<Item = &'a String>) -> Vec<Grant> {
+    grants
+        .into_iter()
+        .filter_map(|grant| Grant::parse(grant).ok())
+        .collect()
 }
 
 fn validate_messages(values: Vec<String>, kind: &str) -> Result<Vec<String>, CompileError> {
@@ -964,14 +911,16 @@ mod tests {
     #[test]
     fn registry_grants_expand_to_exact_hosts() {
         assert_eq!(
-            super::expand_registry_grant("registry:go").unwrap(),
+            super::policy_grants("registry:go").unwrap(),
             ["egress:proxy.golang.org", "egress:sum.golang.org"]
         );
         assert_eq!(
-            super::expand_registry_grant("push:branch").unwrap(),
+            super::policy_grants("push:branch").unwrap(),
             ["push:branch"]
         );
-        assert!(super::expand_registry_grant("registry:cpan").is_err());
+        assert!(super::policy_grants("registry:cpan").is_err());
+        assert!(super::policy_grants("workspace:own").is_err());
+        assert!(super::policy_grants("egress:vendor").is_err());
         let names: Vec<&str> = keel_provenance::registry::REGISTRIES
             .iter()
             .map(|entry| entry.name)

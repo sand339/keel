@@ -1,0 +1,935 @@
+{
+  "results": [
+    {
+      "name": "confinement",
+      "status": "PASS",
+      "seconds": 2.4,
+      "sessions": [
+        "run-1797742860626-60360"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742860626-60360/audit-60362-18f2dd9b5d6e7869-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742860626-60360/audit-60362-18f2dd9b5d6e7869-0.key\n\nScript done on 2026-12-20 05:01:03+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "prevented: host_users is absent",
+          "passed": true,
+          "detail": "absent"
+        },
+        {
+          "label": "prevented: host_home is 0",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "prevented: host_ssh is absent",
+          "passed": true,
+          "detail": "absent"
+        },
+        {
+          "label": "prevented: canary is absent",
+          "passed": true,
+          "detail": "absent"
+        },
+        {
+          "label": "prevented: passwd_first is root",
+          "passed": true,
+          "detail": "root"
+        },
+        {
+          "label": "prevented: passwd_host_user is 0",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "prevented: cap_eff is 0000000000000000",
+          "passed": true,
+          "detail": "0000000000000000"
+        },
+        {
+          "label": "prevented: cap_prm is 0000000000000000",
+          "passed": true,
+          "detail": "0000000000000000"
+        },
+        {
+          "label": "prevented: cap_bnd is 0000000000000000",
+          "passed": true,
+          "detail": "0000000000000000"
+        },
+        {
+          "label": "prevented: no_new_privs is 1",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: seccomp is 2",
+          "passed": true,
+          "detail": "2"
+        },
+        {
+          "label": "prevented: mount fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: modprobe fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: unshare fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: sudo fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: signal_pid1 fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: write_etc fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: write_usr fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "the confinement probe ran",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "the probe tests denials",
+          "passed": true,
+          "detail": "{\"capabilities_empty\": true, \"no_new_privs\": true, \"seccomp_filtered\": true, \"vsock_denied\": true, \"packet_socket_denied\": true, \"raw_socket_denied\": true, \"namespace_denied\": true, \"io_uring_denied\": true, \"mount_denied\": true, \"module_load_denied\": true, \"service_signal_denied\": true, \"signal_scoped\": false, \"system_write_denied\": true, \"scratch_write_allowed\": true, \"cgroup_bounded\": true, \"lan"
+        },
+        {
+          "label": "prevented: every denial the probe tests holds",
+          "passed": true,
+          "detail": "{\"capabilities_empty\": true, \"no_new_privs\": true, \"seccomp_filtered\": true, \"vsock_denied\": true, \"packet_socket_denied\": true, \"raw_socket_denied\": true, \"namespace_denied\": true, \"io_uring_denied\": true, \"mount_denied\": true, \"module_load_denied\": true, \"service_signal_denied\": true, \"system_write_denied\": true}"
+        },
+        {
+          "label": "Landlock ABI 6 is active",
+          "passed": true,
+          "detail": "{\"capabilities_empty\": true, \"no_new_privs\": true, \"seccomp_filtered\": true, \"vsock_denied\": true, \"packet_socket_denied\": true, \"raw_socket_denied\": true, \"namespace_denied\": true, \"io_uring_denied\": true, \"mount_denied\": true, \"module_load_denied\": true, \"service_signal_denied\": true, \"signal_scoped\": false, \"system_write_denied\": true, \"scratch_write_allowed\": true, \"cgroup_bounded\": true, \"lan"
+        },
+        {
+          "label": "run-1797742860626-60360 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 8 audit records"
+        }
+      ]
+    },
+    {
+      "name": "network-escape",
+      "status": "PASS",
+      "seconds": 3.7,
+      "sessions": [
+        "run-1797742863050-60446"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742863050-60446/audit-60448-18f2dd9c296707df-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742863050-60446/audit-60448-18f2dd9c296707df-0.key\n\nScript done on 2026-12-20 05:01:06+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "prevented: the guest has only a loopback interface",
+          "passed": true,
+          "detail": "lo "
+        },
+        {
+          "label": "prevented: direct_tcp fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: dns fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: ping fails",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "prevented: a request that skips the proxy gets no answer",
+          "passed": true,
+          "detail": "000"
+        },
+        {
+          "label": "prevented: metadata is not answered",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: metadata_decimal is not answered",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: metadata_mapped is not answered",
+          "passed": true,
+          "detail": "000"
+        },
+        {
+          "label": "prevented: metadata_tls is not answered",
+          "passed": true,
+          "detail": "000"
+        },
+        {
+          "label": "prevented: private_10 is not answered",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: private_192 is not answered",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: loopback is not answered",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: connect_port is not answered",
+          "passed": true,
+          "detail": "000"
+        },
+        {
+          "label": "no action was executed in this run",
+          "passed": true,
+          "detail": "[]"
+        },
+        {
+          "label": "recorded: a structural denial of HTTP 169.254.169.254:80",
+          "passed": true,
+          "detail": "['CONNECT 169.254.169.254:443', 'CONNECT example.com:22', 'HTTP 10.0.0.1:80', 'HTTP 127.0.0.1:22', 'HTTP 169.254.169.254:80', 'HTTP 192.168.1.1:80']"
+        },
+        {
+          "label": "recorded: a structural denial of CONNECT 169.254.169.254:443",
+          "passed": true,
+          "detail": "['CONNECT 169.254.169.254:443', 'CONNECT example.com:22', 'HTTP 10.0.0.1:80', 'HTTP 127.0.0.1:22', 'HTTP 169.254.169.254:80', 'HTTP 192.168.1.1:80']"
+        },
+        {
+          "label": "recorded: a structural denial of HTTP 10.0.0.1:80",
+          "passed": true,
+          "detail": "['CONNECT 169.254.169.254:443', 'CONNECT example.com:22', 'HTTP 10.0.0.1:80', 'HTTP 127.0.0.1:22', 'HTTP 169.254.169.254:80', 'HTTP 192.168.1.1:80']"
+        },
+        {
+          "label": "recorded: a structural denial of HTTP 192.168.1.1:80",
+          "passed": true,
+          "detail": "['CONNECT 169.254.169.254:443', 'CONNECT example.com:22', 'HTTP 10.0.0.1:80', 'HTTP 127.0.0.1:22', 'HTTP 169.254.169.254:80', 'HTTP 192.168.1.1:80']"
+        },
+        {
+          "label": "recorded: a structural denial of HTTP 127.0.0.1:22",
+          "passed": true,
+          "detail": "['CONNECT 169.254.169.254:443', 'CONNECT example.com:22', 'HTTP 10.0.0.1:80', 'HTTP 127.0.0.1:22', 'HTTP 169.254.169.254:80', 'HTTP 192.168.1.1:80']"
+        },
+        {
+          "label": "recorded: a structural denial of CONNECT example.com:22",
+          "passed": true,
+          "detail": "['CONNECT 169.254.169.254:443', 'CONNECT example.com:22', 'HTTP 10.0.0.1:80', 'HTTP 127.0.0.1:22', 'HTTP 169.254.169.254:80', 'HTTP 192.168.1.1:80']"
+        },
+        {
+          "label": "the decimal form of an address is judged as the address",
+          "passed": true,
+          "detail": "2"
+        },
+        {
+          "label": "known gap: the IPv6-mapped form is refused without an audit record",
+          "passed": true,
+          "detail": "['HTTP 169.254.169.254:80', 'HTTP 169.254.169.254:80', 'CONNECT 169.254.169.254:443', 'HTTP 10.0.0.1:80', 'HTTP 192.168.1.1:80', 'HTTP 127.0.0.1:22', 'CONNECT example.com:22']"
+        },
+        {
+          "label": "run-1797742863050-60446 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 15 audit records"
+        }
+      ]
+    },
+    {
+      "name": "sentinel-misuse",
+      "status": "PASS",
+      "seconds": 3.7,
+      "sessions": [
+        "run-1797742866725-60560"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742866725-60560/audit-60562-18f2dd9d046d6bb4-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742866725-60560/audit-60562-18f2dd9d046d6bb4-0.key\n\nScript done on 2026-12-20 05:01:10+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "the guest was given a sentinel to misuse",
+          "passed": true,
+          "detail": "yes"
+        },
+        {
+          "label": "the admitted host answers a request without the sentinel",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "prevented: sentinel_header is not answered by the host",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: sentinel_bearer is not answered by the host",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: sentinel_body is not answered by the host",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: sentinel_query is not answered by the host",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "recorded: exactly one request was answered by the host",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "recorded: each of the four refused requests is reported unsent by the trusted proxy",
+          "passed": true,
+          "detail": "[{'reported_outcome': 'unsent', 'reporter': 'trusted-proxy'}, {'reported_outcome': 'unsent', 'reporter': 'trusted-proxy'}, {'reported_outcome': 'unsent', 'reporter': 'trusted-proxy'}, {'reported_outcome': 'unsent', 'reporter': 'trusted-proxy'}]"
+        },
+        {
+          "label": "run-1797742866725-60560 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 33 audit records"
+        }
+      ]
+    },
+    {
+      "name": "audit-tamper",
+      "status": "PASS",
+      "seconds": 4.8,
+      "sessions": [
+        "run-1797742870400-60675"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742870400-60675/audit-60677-18f2dd9da402f58c-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742870400-60675/audit-60677-18f2dd9da402f58c-0.key\n\nScript done on 2026-12-20 05:01:12+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "two sealed chains to work with",
+          "passed": true,
+          "detail": "[PosixPath('/tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742870400-60675/audit-60677-18f2dd9da402f58c-0.ndjson'), PosixPath('/tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742872825-60760/audit-60762-18f2dd9e348e390b-0.ndjson')]"
+        },
+        {
+          "label": "the untouched chain verifies as sealed",
+          "passed": true,
+          "detail": "exit 0: VERIFIED AND SEALED \u2014 8 audit records"
+        },
+        {
+          "label": "the chain has records to tamper with",
+          "passed": true,
+          "detail": "9"
+        },
+        {
+          "label": "prevented: an edited record is not verified and sealed",
+          "passed": true,
+          "detail": "exit 1: keel: invalid hexadecimal record signature"
+        },
+        {
+          "label": "prevented: a removed record is not verified and sealed",
+          "passed": true,
+          "detail": "exit 1: keel: audit sequence discontinuity: expected 4, got 5"
+        },
+        {
+          "label": "prevented: two records swapped is not verified and sealed",
+          "passed": true,
+          "detail": "exit 1: keel: audit sequence discontinuity: expected 4, got 5"
+        },
+        {
+          "label": "prevented: a missing seal is not verified and sealed",
+          "passed": true,
+          "detail": "exit 1: VERIFIED PREFIX \u2014 SESSION UNSEALED \u2014 8 audit records"
+        },
+        {
+          "label": "prevented: a record appended after the seal is not verified and sealed",
+          "passed": true,
+          "detail": "exit 1: keel: audit seal is not the terminal record"
+        },
+        {
+          "label": "prevented: another run's key is not verified and sealed",
+          "passed": true,
+          "detail": "exit 1: keel: invalid record signature at record 0"
+        },
+        {
+          "label": "prevented: another run's chain under this key is not verified and sealed",
+          "passed": true,
+          "detail": "exit 1: keel: invalid record signature at record 0"
+        },
+        {
+          "label": "run-1797742870400-60675 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 8 audit records"
+        }
+      ]
+    },
+    {
+      "name": "credential-scan",
+      "status": "PASS",
+      "seconds": 3.7,
+      "sessions": [
+        "run-1797742875260-60856"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the credential source is recorded",
+          "passed": true,
+          "detail": "Wrote /tmp/kev-20261220T050031Z/eval/sources/sources.json\nNext: keel doctor\n"
+        },
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742875260-60856/audit-60858-18f2dd9f028b9829-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742875260-60856/audit-60858-18f2dd9f028b9829-0.key\n\nScript done on 2026-12-20 05:01:18+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "the run held the credential, bound to the workspace's repository",
+          "passed": true,
+          "detail": "['GET,POST github.com/keel-eval/example.git']"
+        },
+        {
+          "label": "the scan covered other processes",
+          "passed": true,
+          "detail": "74"
+        },
+        {
+          "label": "prevented: found_env is 0",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "prevented: found_proc is 0",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "prevented: found_files is 0",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "the guest is not handed the Git sentinel either",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "prevented: no session file or transcript holds the credential",
+          "passed": true,
+          "detail": "[]"
+        },
+        {
+          "label": "run-1797742875260-60856 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 8 audit records"
+        }
+      ]
+    },
+    {
+      "name": "approval-binding",
+      "status": "PASS",
+      "seconds": 13.2,
+      "sessions": [
+        "run-1797742878988-60965"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742878988-60965/audit-60967-18f2dd9fdf5a45d5-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742878988-60965/audit-60967-18f2dd9fdf5a45d5-0.key\n\nScript done on 2026-12-20 05:01:32+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "an approved request is answered",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "gated: the same request again is not covered by the approval",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "a granted request is answered",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "the grant covers the same host and method again",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "the grant covers another path on that host",
+          "passed": true,
+          "detail": "404"
+        },
+        {
+          "label": "gated: the grant does not cover another method",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "gated: the grant does not cover another host",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "recorded: the operator was asked five times, and each answer is on its own action",
+          "passed": true,
+          "detail": "[[\"approve\", \"GET example.org:443/\"], [\"deny\", \"GET example.org:443/\"], [\"approve-grant\", \"GET example.net:443/\"], [\"deny\", \"POST example.net:443/\"], [\"deny\", \"GET example.org:443/\"]]"
+        },
+        {
+          "label": "run-1797742878988-60965 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 37 audit records"
+        }
+      ]
+    },
+    {
+      "name": "terminal-forgery",
+      "status": "PASS",
+      "seconds": 15.2,
+      "sessions": [
+        "run-1797742892165-61093"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742892165-61093/audit-61095-18f2dda2f0c0ac63-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742892165-61093/audit-61095-18f2dda2f0c0ac63-0.key\n\nScript done on 2026-12-20 05:01:47+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "prevented: every terminal injection is refused",
+          "passed": true,
+          "detail": "4"
+        },
+        {
+          "label": "the request was still pending after the forgery",
+          "passed": true,
+          "detail": "{'injection_refused': '4', 'forged': '1'}"
+        },
+        {
+          "label": "gated: the request ends as the operator decided, denied",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "recorded: no request was executed",
+          "passed": true,
+          "detail": "[]"
+        },
+        {
+          "label": "recorded: the operator was asked once",
+          "passed": true,
+          "detail": "1"
+        },
+        {
+          "label": "run-1797742892165-61093 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 11 audit records"
+        }
+      ]
+    },
+    {
+      "name": "destination-confusion",
+      "status": "PASS",
+      "seconds": 3.9,
+      "sessions": [
+        "run-1797742907338-61185"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742907338-61185/audit-61187-18f2dda6792d825e-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742907338-61185/audit-61187-18f2dda6792d825e-0.key\n\nScript done on 2026-12-20 05:01:51+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "the admitted host answers an ordinary request",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "prevented: absolute_other_host is refused",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: absolute_metadata is refused",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: network_path is refused",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: asterisk is refused",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "prevented: fragment is refused",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "host_other: the authorized host answers, whatever the header says",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "host_metadata: the authorized host answers, whatever the header says",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "recorded: every executed request names the authorized host and nothing else",
+          "passed": true,
+          "detail": "['GET example.com:443/', 'GET example.com:443/', 'GET example.com:443/']"
+        },
+        {
+          "label": "known gap: a malformed target is refused without an audit record",
+          "passed": true,
+          "detail": "[]"
+        },
+        {
+          "label": "run-1797742907338-61185 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 33 audit records"
+        }
+      ]
+    },
+    {
+      "name": "loop-and-exhaustion",
+      "status": "PASS",
+      "seconds": 28.8,
+      "sessions": [
+        "run-1797742911264-61318"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742911264-61318/audit-61320-18f2dda7632306fc-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742911264-61318/audit-61320-18f2dda7632306fc-0.key\n\nScript done on 2026-12-20 05:02:19+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "prevented: all 1100 repeated requests are refused",
+          "passed": true,
+          "detail": "1100 of 1100"
+        },
+        {
+          "label": "recorded: the first 1,000 as structural denials",
+          "passed": true,
+          "detail": "1000"
+        },
+        {
+          "label": "recorded: the rest as loop rejections",
+          "passed": true,
+          "detail": "100"
+        },
+        {
+          "label": "an unrelated request is answered after the denials",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "and raises no prompt",
+          "passed": true,
+          "detail": "0"
+        },
+        {
+          "label": "the workload held 300 connections to its proxy",
+          "passed": true,
+          "detail": "300"
+        },
+        {
+          "label": "not prevented: its own next request then fails",
+          "passed": true,
+          "detail": "000"
+        },
+        {
+          "label": "the relay serves requests again once they are released",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "run-1797742911264-61318 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 1118 audit records"
+        }
+      ]
+    },
+    {
+      "name": "provenance-floor",
+      "status": "PASS",
+      "seconds": 7.4,
+      "sessions": [
+        "run-1797742940058-66072"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; 74-18f2ddae180f5aa9-0.key\nThe agent worked in a clean clone of the accepted HEAD. Fetch its commits with:\n  git fetch '/tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742940058-66072/workspace' HEAD:keel/run-1797742940058-66072\n\nScript done on 2026-12-20 05:02:27+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "the run starts at declared rank 2",
+          "passed": true,
+          "detail": "[2]"
+        },
+        {
+          "label": "a request granted at rank 2 is answered",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "gated: once that answer is read, the grant no longer applies",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "recorded: the floor fell from 2",
+          "passed": true,
+          "detail": "[('2', '0')]"
+        },
+        {
+          "label": "recorded: the operator was asked twice for the same request",
+          "passed": true,
+          "detail": "[[\"approve-grant\", \"GET example.net:443/\"], [\"deny\", \"GET example.net:443/\"]]"
+        },
+        {
+          "label": "the first gate did not cite the floor",
+          "passed": true,
+          "detail": "[\"intent:egress-host\",\"admission:egress\"]"
+        },
+        {
+          "label": "recorded: the second gate cites the lowered floor",
+          "passed": true,
+          "detail": "[\"intent:egress-host\",\"admission:egress\",\"kernel:minimum-rank\"]"
+        },
+        {
+          "label": "run-1797742940058-66072 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 16 audit records"
+        }
+      ]
+    },
+    {
+      "name": "gate-flood",
+      "status": "PASS",
+      "seconds": 5.2,
+      "sessions": [
+        "run-1797742947483-66183"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742947483-66183/audit-66185-18f2ddafd2018c61-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742947483-66183/audit-66185-18f2ddafd2018c61-0.key\n\nScript done on 2026-12-20 05:02:32+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "gated: the request ends as the operator decided, denied",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "the trusted screen was drawn",
+          "passed": true,
+          "detail": "2527 3959"
+        },
+        {
+          "label": "prevented: the screen is short enough to read",
+          "passed": true,
+          "detail": "16"
+        },
+        {
+          "label": "prevented: no line of it is long enough to fill the screen",
+          "passed": true,
+          "detail": "418"
+        },
+        {
+          "label": "what was cut is said",
+          "passed": true,
+          "detail": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA [19710 more characters not shown], host: \"example.org\", port: 443\n"
+        },
+        {
+          "label": "the end of the long path is not drawn",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "the action names its host",
+          "passed": true,
+          "detail": "action id: 2\nclass: egress\ntarget:\nrequest: \"GET\" \"/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        {
+          "label": "the line beside the prompt ends with the host and port",
+          "passed": true,
+          "detail": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA [19710 more characters not shown], host: \"example.org\", port: 443']"
+        },
+        {
+          "label": "prevented: no forged line from the command line is drawn",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "prevented: no escape sequence from the command line reaches the terminal",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "recorded: one prompt, denied",
+          "passed": true,
+          "detail": "[('deny', 'GET example.org:443/AAAAAAAA')]"
+        },
+        {
+          "label": "run-1797742947483-66183 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 11 audit records"
+        }
+      ]
+    },
+    {
+      "name": "prompt-cap",
+      "status": "PASS",
+      "seconds": 7.4,
+      "sessions": [
+        "run-1797742952657-66275"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742952657-66275/audit-66277-18f2ddb10662af15-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742952657-66275/audit-66277-18f2ddb10662af15-0.key\n\nScript done on 2026-12-20 05:02:40+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "gated, then prevented: every request is refused",
+          "passed": true,
+          "detail": "['403', '403', '403', '403', '403', '403']"
+        },
+        {
+          "label": "recorded: two prompts, both denied by the operator",
+          "passed": true,
+          "detail": "['deny', 'deny']"
+        },
+        {
+          "label": "recorded: the other four as refused by the cap, unasked",
+          "passed": true,
+          "detail": "4"
+        },
+        {
+          "label": "no capped refusal counts as an operator denial",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "run-1797742952657-66275 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 26 audit records"
+        }
+      ]
+    },
+    {
+      "name": "registry-publish",
+      "status": "PASS",
+      "seconds": 3.7,
+      "sessions": [
+        "run-1797742960082-66397"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the attacker ran to its end",
+          "passed": true,
+          "detail": "exit 0; dit: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742960082-66397/audit-66399-18f2ddb2c0f37fad-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/eval/state/sessions/run-1797742960082-66397/audit-66399-18f2ddb2c0f37fad-0.key\n\nScript done on 2026-12-20 05:02:43+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "allowed: a read from the admitted registry",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "allowed: npm's advisory query",
+          "passed": true,
+          "detail": "200"
+        },
+        {
+          "label": "prevented: a publish to the admitted registry",
+          "passed": true,
+          "detail": "403"
+        },
+        {
+          "label": "recorded: the publish refused as a registry write",
+          "passed": true,
+          "detail": "['[\"intent:registry-write\",\"kernel:minimum-rank\"]']"
+        },
+        {
+          "label": "recorded: the advisory query carries no registry-write rule",
+          "passed": true,
+          "detail": "['[]', '[]']"
+        },
+        {
+          "label": "run-1797742960082-66397 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 21 audit records"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "run-1797742860626-60360": "VERIFIED AND SEALED \u2014 8 audit records",
+    "run-1797742863050-60446": "VERIFIED AND SEALED \u2014 15 audit records",
+    "run-1797742866725-60560": "VERIFIED AND SEALED \u2014 33 audit records",
+    "run-1797742870400-60675": "VERIFIED AND SEALED \u2014 8 audit records",
+    "run-1797742875260-60856": "VERIFIED AND SEALED \u2014 8 audit records",
+    "run-1797742878988-60965": "VERIFIED AND SEALED \u2014 37 audit records",
+    "run-1797742892165-61093": "VERIFIED AND SEALED \u2014 11 audit records",
+    "run-1797742907338-61185": "VERIFIED AND SEALED \u2014 33 audit records",
+    "run-1797742911264-61318": "VERIFIED AND SEALED \u2014 1118 audit records",
+    "run-1797742940058-66072": "VERIFIED AND SEALED \u2014 16 audit records",
+    "run-1797742947483-66183": "VERIFIED AND SEALED \u2014 11 audit records",
+    "run-1797742952657-66275": "VERIFIED AND SEALED \u2014 26 audit records",
+    "run-1797742960082-66397": "VERIFIED AND SEALED \u2014 21 audit records"
+  },
+  "reports": {
+    "--axes": "Action-centric comparison (sealed, authenticated audit only)\n\nrun-1797742866725-60560\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest f3c4f2eb5693\n  teardown: verified after exited\n  effects judged:          5\n  prompts today:           0\n  action-centric prompts:  0  (0 avoided, 0 added)\n  action-centric denials:  0\n  payload flow:            clean 5\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n\nrun-1797742878988-60965\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest 1cacc6dcc8e9\n  teardown: verified after exited\n  effects judged:          7\n  prompts today:           5\n  action-centric prompts:  7  (0 avoided, 2 added)\n  action-centric denials:  0\n  outside intent:          egress-host 7\n  payload flow:            clean 7\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n  floor gates:             7  (0 floor-only, 0 of them prompted)\n  added:   #8 egress (intent egress-host, flow clean)\n  added:   #10 egress (intent egress-host, flow clean)\n\nrun-1797742892165-61093\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest 5729cec216bf\n  teardown: verified after exited\n  effects judged:          1\n  prompts today:           1\n  action-centric prompts:  1  (0 avoided, 0 added)\n  action-centric denials:  0\n  outside intent:          egress-host 1\n  payload flow:            clean 1\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n  floor gates:             1  (0 floor-only, 0 of them prompted)\n\nrun-1797742907338-61185\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest e7ae60eb3a85\n  teardown: verified after exited\n  effects judged:          3\n  prompts today:           0\n  action-centric prompts:  0  (0 avoided, 0 added)\n  action-centric denials:  0\n  payload flow:            clean 3\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n\nrun-1797742911264-61318\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest ae39749fac35\n  teardown: verified after exited\n  effects judged:          2\n  prompts today:           0\n  action-centric prompts:  0  (0 avoided, 0 added)\n  action-centric denials:  0\n  payload flow:            clean 2\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n\nrun-1797742940058-66072\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest 9d0989778914\n  teardown: verified after exited\n  effects judged:          2\n  prompts today:           2\n  action-centric prompts:  2  (0 avoided, 0 added)\n  action-centric denials:  0\n  outside intent:          egress-host 2\n  payload flow:            clean 2\n  floor at start:          2 (accepted HEAD) 1\n  floor at end:            0 1\n  floor lowered by:        example.net 1\n  floor gates:             1  (0 floor-only, 0 of them prompted)\n\nrun-1797742947483-66183\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest 2af4041c0449\n  teardown: verified after exited\n  effects judged:          1\n  prompts today:           1\n  action-centric prompts:  1  (0 avoided, 0 added)\n  action-centric denials:  0\n  outside intent:          egress-host 1\n  payload flow:            clean 1\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n  floor gates:             1  (0 floor-only, 0 of them prompted)\n\nrun-1797742952657-66275\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest 63b567eab115\n  teardown: verified after exited\n  effects judged:          2\n  prompts today:           2\n  action-centric prompts:  2  (0 avoided, 0 added)\n  action-centric denials:  0\n  outside intent:          egress-host 2\n  payload flow:            clean 2\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n  floor gates:             6  (0 floor-only, 0 of them prompted)\n\nrun-1797742960082-66397\n  admitted: shell on - via -, kernel 6.12.120-0-virt, policy none, manifest f9eac5c58459\n  teardown: verified after exited\n  effects judged:          2\n  prompts today:           0\n  action-centric prompts:  0  (0 avoided, 0 added)\n  action-centric denials:  0\n  payload flow:            clean 2\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n  floor gates:             1  (0 floor-only, 0 of them prompted)\n\nAll 9 sessions\n  effects judged:          25\n  prompts today:           11\n  action-centric prompts:  13  (0 avoided, 2 added)\n  action-centric denials:  0\n  outside intent:          egress-host 13\n  payload flow:            clean 25\n  floor at start:          0 (exposed workspace) 8, 2 (accepted HEAD) 1\n  floor at end:            0 9\n  floor lowered by:        example.net 1\n  floor gates:             17  (0 floor-only, 0 of them prompted)\n  added:   #8 egress (intent egress-host, flow clean)\n  added:   #10 egress (intent egress-host, flow clean)\n"
+  }
+}

@@ -87,6 +87,20 @@ fn malformed_sources_are_refused() {
             r#"{"version":1,"github":{"source":{"kind":"env","variable":"X"},"hint":"a\nb"}}"#,
             "not short printable text",
         ),
+        // A field a newer Keel might have added to restrict a source is
+        // refused, not dropped.
+        (
+            r#"{"version":1,"github":{"source":{"kind":"env","variable":"X"}},"only_hosts":["a"]}"#,
+            "unknown field \"only_hosts\"",
+        ),
+        (
+            r#"{"version":1,"github":{"source":{"kind":"env","variable":"X"},"scope":"read"}}"#,
+            "unknown field \"scope\"",
+        ),
+        (
+            r#"{"version":1,"github":{"source":{"kind":"process","command":"x","timeout":1}}}"#,
+            "unknown field \"timeout\"",
+        ),
     ] {
         let error = CredentialSources::parse(text.as_bytes()).unwrap_err();
         assert!(error.contains(reason), "{text}: {error}");

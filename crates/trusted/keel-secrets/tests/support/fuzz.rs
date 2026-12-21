@@ -383,3 +383,114 @@ fn a_forbidden_ipv4_address_is_forbidden_in_every_ipv6_form() {
         }
     }
 }
+
+/// PLAN D118: whatever the body, the framing, the form a host echoes a
+/// credential in, and where reads split, the guest receives no form and no
+/// fragment of it, and a body with no credential arrives unchanged.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn an_echoed_credential_never_reaches_the_guest() {
+    use crate::echo::{Echoes, FRAGMENT};
+    use crate::relay_http_response_with_observation;
+    struct Reads(Vec<Vec<u8>>);
+    impl std::io::Read for Reads {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let chunk = self.0.remove(0);
+            buffer[..chunk.len()].copy_from_slice(&chunk);
+            Ok(chunk.len())
+        }
+    }
+    let mut rng = Rng(0x4b45_454c_0118);
+    let value = b"sk-ant-api03-Xq7/vB+2kLm9=Np4Rt8Wy1Zc6Hd0Jf3Gs5Ue_fuzzvalue";
+    let echoes = Echoes::new([&value[..]]);
+    let forms: Vec<Vec<u8>> = vec![
+        value.to_vec(),
+        String::from_utf8_lossy(value)
+            .replace('/', "\\/")
+            .into_bytes(),
+        String::from_utf8_lossy(value)
+            .replace('/', "%2F")
+            .replace('+', "%2B")
+            .replace('=', "%3D")
+            .into_bytes(),
+        crate::encode_lower_hex(value).into_bytes(),
+        keel_audit::standard_base64(value).into_bytes(),
+        value[..FRAGMENT + 4].to_vec(),
+    ];
+    for iteration in 0..iterations() / 10 {
+        let mut body = (0..rng.below(300))
+            .map(|_| *rng.pick(b"abc {}\":,\\/+=_-019"))
+            .collect::<Vec<_>>();
+        let inserted = rng.below(4) != 0;
+        if inserted {
+            let at = rng.below(body.len() + 1);
+            let form = rng.pick(&forms).clone();
+            // A larger base64 blob around the value shifts its alignment.
+            let form = if rng.below(4) == 0 {
+                let mut wrapped = b"{\"v\":\"".to_vec();
+                wrapped.extend_from_slice(&form);
+                keel_audit::standard_base64(&[&b"xyz"[..rng.below(3)], &wrapped[..]].concat())
+                    .into_bytes()
+            } else {
+                form
+            };
+            body.splice(at..at, form);
+        }
+        // An empty chunked body would end at its first, zero-size chunk.
+        if body.is_empty() {
+            body.push(b'a');
+        }
+        let response = match rng.below(3) {
+            0 => [
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes(),
+                &body,
+            ]
+            .concat(),
+            1 => [
+                format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+                &body,
+                b"\r\n0\r\n\r\n",
+            ]
+            .concat(),
+            _ => [&b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"[..], &body].concat(),
+        };
+        let mut reads = Vec::new();
+        let mut rest = &response[..];
+        while !rest.is_empty() {
+            let size = 1 + rng.below(rest.len().min(64));
+            reads.push(rest[..size].to_vec());
+            rest = &rest[size..];
+        }
+        let mut delivered = Vec::new();
+        relay_http_response_with_observation(
+            &mut Reads(reads),
+            &mut delivered,
+            "fuzz",
+            &echoes,
+            || Ok(()),
+        )
+        .unwrap_or_else(|failure| panic!("iteration {iteration}: {}", failure.error));
+        assert_eq!(
+            delivered.len(),
+            response.len(),
+            "iteration {iteration}: the length changed"
+        );
+        assert!(
+            !echoes.occurs_in(&delivered),
+            "iteration {iteration}: a form or fragment reached the guest"
+        );
+        if !inserted && !echoes.occurs_in(&response) {
+            assert_eq!(
+                delivered, response,
+                "iteration {iteration}: a clean response was altered"
+            );
+        }
+    }
+}

@@ -668,7 +668,7 @@ pub fn guided() -> Result<(), CliError> {
     let installed = setup::runtime_installed();
     if !installed {
         session.say(
-            "\nThe runtime is not installed. From a release, run `keel setup --prebuilt DIR`;\nfrom a source checkout, run `keel setup`. Credentials can be set up now.",
+            "\nThe runtime is not installed. Run `keel setup` from a Keel checkout.\nCredentials can be set up now.",
         );
     }
     guide(&mut session, &sources_path()?)?;

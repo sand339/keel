@@ -1,54 +1,38 @@
-// The documents the site publishes, and where each one goes. A document
-// that is not listed here is not on the site; a link to it points at the
-// repository instead.
+// The site's pages. Each one is written for the site and lives in
+// src/pages-static. The repository's documents stay on GitHub, and the pages
+// link to them for full reference.
 export const REPOSITORY = 'https://github.com/sand339/keel';
 
 export const PAGES = [
-	{ group: 'Start here', source: 'README.md', slug: 'overview', title: 'Overview' },
-	{ group: 'Start here', source: 'docs/USAGE.md', slug: 'usage' },
-	{ group: 'Security', source: 'docs/THREAT-MODEL.md', slug: 'threat-model', title: 'Threat model' },
-	{ group: 'Security', source: 'docs/SECURITY-REVIEW.md', slug: 'security-review' },
-	{ group: 'Security', source: 'SECURITY.md', slug: 'security-policy', title: 'Reporting a vulnerability' },
-	{ group: 'Design', source: 'docs/ARCHITECTURE.md', slug: 'architecture', title: 'Architecture' },
-	{ group: 'Design', source: 'docs/DECISIONS.md', slug: 'decisions', title: 'Decisions' },
-	{
-		group: 'Design',
-		source: 'docs/design/run-admission-and-verified-teardown.md',
-		slug: 'design/run-admission-and-verified-teardown',
-		title: 'Run admission and teardown',
-	},
-	{
-		group: 'Design',
-		source: 'docs/design/guest-confinement-attribution-and-turn-provenance.md',
-		slug: 'design/guest-confinement-attribution-and-turn-provenance',
-		title: 'Guest confinement and provenance',
-	},
-	{ group: 'Design', source: 'docs/design/policy-compiler.md', slug: 'design/policy-compiler', title: 'Policy compiler' },
-	{ group: 'Design', source: 'docs/design/v8-isolation.md', slug: 'design/v8-isolation', title: 'V8 isolation modes' },
-	{ group: 'Design', source: 'docs/design/bedrock-sigv4.md', slug: 'design/bedrock-sigv4', title: 'Bedrock and SigV4' },
-	{
-		group: 'Design',
-		source: 'docs/design/linux-platform-support.md',
-		slug: 'design/linux-platform-support',
-		title: 'Linux support',
-	},
-	{ group: 'Project', source: 'docs/ROADMAP.md', slug: 'roadmap', title: 'Roadmap' },
-	{ group: 'Project', source: 'docs/E2E.md', slug: 'acceptance' },
-	{ group: 'Project', source: 'docs/E2E-RUNBOOK.md', slug: 'acceptance-runbook', title: 'Manual acceptance runbook' },
-	{ group: 'Project', source: 'docs/ARTIFACTS.md', slug: 'artifacts' },
-	{ group: 'Project', source: 'CONTRIBUTING.md', slug: 'contributing', title: 'Contributing' },
+	{ slug: 'overview', title: 'Overview' },
+	{ slug: 'usage', title: 'Installation and getting started', group: 'Using Keel' },
+	{ slug: 'first-session', title: 'Your first session', group: 'Using Keel' },
+	{ slug: 'reference', title: 'Command reference', group: 'Using Keel' },
+	{ slug: 'architecture', title: 'Architecture' },
+	{ slug: 'threat-model', title: 'Threat model' },
+	{ slug: 'future-work', title: 'Future work' },
 ];
 
-/** The sidebar, in the order the pages are listed. */
+// Files the pages show, copied from the public tree so that nothing private
+// can reach the site.
+export const ASSETS = ['docs/assets/keel-architecture.svg', 'docs/assets/keel-session-report.png'];
+
+/** The sidebar, in the order the pages are listed. Pages that name a group
+ * sit together under that group's heading. */
 export function sidebar() {
-	const groups = [];
+	const items = [];
 	for (const page of PAGES) {
-		let group = groups.find((entry) => entry.label === page.group);
+		const link = { label: page.title, slug: page.slug };
+		if (!page.group) {
+			items.push(link);
+			continue;
+		}
+		let group = items.find((item) => item.label === page.group && item.items);
 		if (!group) {
 			group = { label: page.group, items: [] };
-			groups.push(group);
+			items.push(group);
 		}
-		group.items.push({ slug: page.slug });
+		group.items.push(link);
 	}
-	return groups;
+	return items;
 }

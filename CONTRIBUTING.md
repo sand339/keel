@@ -89,7 +89,7 @@ If you propose an exception, explain it in the pull request and update the archi
 
 ## Trusted computing base budget
 
-CI holds each of the six trusted crates to a per-crate line limit in [`ci/check_invariants.py`](ci/check_invariants.py) (invariant I1). The limit only goes down unless a change raises it. CI also checks dependency direction and allowlists. A change that grows a trusted crate past its limit fails CI until the same change raises the number. The trusted total is about 20,300 lines, held under a hard ceiling of 30,000 lines. CI fails when the crates total more than the ceiling, or when the limits sum to more than the ceiling. Moving the ceiling takes a recorded decision.
+CI holds each of the six trusted crates to a per-crate line limit in [`ci/check_invariants.py`](ci/check_invariants.py) (invariant I1). The limit only goes down unless a change raises it. CI also checks dependency direction and allowlists. A change that grows a trusted crate past its limit fails CI until the same change raises the number. The trusted total is about 20,900 lines, held under a hard ceiling of 30,000 lines. CI fails when the crates total more than the ceiling, or when the limits sum to more than the ceiling. Moving the ceiling takes a recorded decision.
 
 When you change trusted code:
 

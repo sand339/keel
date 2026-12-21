@@ -90,7 +90,7 @@ jobs:
         run: cargo build --release --locked -p keel-cli --bin keel
       - name: Set up the runtime and guest image
         run: |
-          ./target/release/keel setup
+          ./target/release/keel setup --build-images
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Check the installation
         run: keel doctor

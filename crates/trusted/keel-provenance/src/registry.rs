@@ -6,7 +6,7 @@
 //! registry without also being read-only.
 
 /// A named package registry and the hosts its client reads from.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct Registry {
     /// The name an operator types after `registry:`.
     pub name: &'static str,

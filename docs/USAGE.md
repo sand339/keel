@@ -61,7 +61,7 @@ export KEEL_BIN_DIR="$HOME/bin"
 export KEEL_CONFIG="$HOME/.keel/config.json"
 ~~~
 
-Setup builds from the checkout that the running `keel` was built from, wherever you run it. The directory you run it in plays no part. To build from another checkout, set `KEEL_SOURCE_DIR`. To install a release, run `keel setup --prebuilt RELEASE_DIR`.
+Setup builds from the checkout that the running `keel` was built from, wherever you run it. The directory you run it in plays no part. To build from another checkout, set `KEEL_SOURCE_DIR`. Setup builds the guest images with Docker. Releases ship no prebuilt images (D129). Setup downloads images only when the checkout has a `spikes/guest-images.lock` that applies to it, and checks each one. `keel setup --build-images` always builds them and reports whether the build reproduced the pinned images.
 
 If you change guest components, trusted relays, the V8 runtime, the launcher, or the terminal renderer, rerun setup. Already-running sessions keep the renderer executable they started with, so start a new session after setup.
 
@@ -183,8 +183,9 @@ A keyring or password manager is a `process` source, so the command you admit is
 | `systemd-creds` | `systemd-creds decrypt ~/.keel/anthropic.cred -` |
 | 1Password | `op read op://Private/keel-anthropic/credential` |
 | GitHub CLI | `gh auth token --hostname github.com` |
+| Anthropic sign-in (`ant auth login`) | `ant auth print-credentials --access-token` |
 
-To store a macOS Keychain item once, run `security add-generic-password -s keel-anthropic -a "$USER" -w`. For Bedrock, a `process` source prints the AWS credential-process JSON, and the runtime runs it again when the session it printed lapses. An `env` source names a Bedrock bearer token.
+To store a macOS Keychain item once, run `security add-generic-password -s keel-anthropic -a "$USER" -w`. The `api-key` provider also takes an Anthropic access token (`sk-ant-oat01-…`), from `ant auth login` or from workload identity federation in CI. The trusted proxy sends an access token as `authorization: Bearer`, whichever header the harness used, and refuses a request that brings its own `authorization` header. The runtime reads the token once, when the run starts, so a run that outlasts the token's lifetime gets authentication errors. For Bedrock, a `process` source prints the AWS credential-process JSON, and the runtime runs it again when the session it printed lapses. An `env` source names a Bedrock bearer token.
 
 These rules apply:
 
@@ -362,13 +363,33 @@ keel run --allow push:ref:refs/heads/feature/* \
 - `push:ref:refs/heads/PATTERN` admits pushes only to matching branches. A trailing `*` matches any suffix. The scope implies push authority. Naming the default branch exactly is the only way to place a default-branch push inside the task envelope, and such a push still needs its usual challenge.
 - `pr:target:BRANCH` limits pull requests to that base branch and requires `pr:create`.
 
+To let the agent open draft pull requests with no prompt, add `pr:draft`:
+
+~~~sh
+keel run --allow push:ref:refs/heads/agent/* \
+  --allow pr:create --allow pr:target:main --allow pr:draft claude
+~~~
+
+A pull request then opens unasked only while every clause of a contract holds. Otherwise it prompts as before, and the screen names the clause that failed (`pr:draft-contract`):
+
+1. It goes to the workspace's `origin`, from a plain branch of it, not `owner:branch`.
+2. This run pushed that branch, the relay reported that the push landed, and no push to it in this run needed a prompt.
+3. Its base is a `pr:target:` branch.
+4. It is a draft. The request that reaches GitHub must say so too, because Keel binds the exact request body.
+5. The title is at most 256 bytes and the body at most 4 KiB. They hold no image (`![`), no raw HTML (`<`), and no `&`, because GitHub fetches an image when someone opens the page and decodes character references into URLs. Every other link names `github.com` or a host the run admitted, `http:` and `https:` are followed by `//`, and a bare `www.` link names an admitted host. A link Keel cannot read for certain, such as one with `@`, `%`, or `:` after the host, fails this clause.
+6. The run has opened fewer than three such drafts. A draft takes its slot when Keel allows it, even if GitHub then refuses it.
+
+`pr:draft` needs `pr:create` and a `pr:target:` branch. It works only for a private origin. Before the run starts, the launcher reads the origin's branches with no credential, from outside the workspace so that its Git configuration cannot redirect the read. Only the launcher checks this; trusted code cannot see visibility, so `pr:draft` on a public origin you admit yourself is your decision. If GitHub answers, the repository is public, and the launcher drops `pr:draft` and says so. It drops it too when it cannot tell, and for a run admitted with `workspace:public`. A public repository shows a PR body to everyone, so there every PR keeps its prompt.
+
+Opening a pull request can start the repository's `pull_request` CI workflows, which a push alone might not start. A draft does not stop them. A push that changes CI configuration or a dependency manifest still prompts, and the admission screen states this risk. Marking a draft ready and merging it happen outside Keel.
+
 To admit a package registry, name it:
 
 ~~~sh
 keel run --allow registry:pypi --allow registry:npm claude
 ~~~
 
-The launcher expands the name into that registry's hosts, and the admission screen lists each one. Keel holds every registry host to reads (`GET` and `HEAD`), so an admitted registry cannot be used to publish. A request with any other method falls outside the task as `registry-write`.
+The launcher expands the name into that registry's hosts, and the admission screen lists each one. Keel holds every registry host to reads (`GET` and `HEAD`), so an admitted registry cannot be used to publish. A request with any other method raises `intent:registry-write` and needs your approval at rank 2, like a publish. npm's advisory lookups, which `npm audit` sends as `POST`, are exempt.
 
 | Name | Hosts | Suggested when the workspace has |
 | --- | --- | --- |
@@ -393,7 +414,7 @@ To declare a public repository, so Keel does not treat its committed content as 
 keel run --allow workspace:public claude
 ~~~
 
-Keel does not refuse a push or pull request outside its declared scope outright. The action reaches the trusted gate as an exact action the operator can approve. Every action's audit record carries an `intent` field. Its value is `inside`, `not-applicable`, or the reason the action falls outside the admitted task, such as `default-branch`, `force-or-delete`, `registry-write`, or `egress-host`. Apart from the two branch scopes, Keel records that field for measurement, and it does not yet change any decision.
+Keel does not refuse a push or pull request outside its declared scope outright. The action reaches the trusted gate as an exact action the operator can approve. Every action's audit record carries an `intent` field. Its value is `inside`, `not-applicable`, or the reason the action falls outside the admitted task, such as `default-branch`, `force-or-delete`, `registry-write`, or `egress-host`. Every outside value stops the action: the branch scopes and registry writes raise their own rules, and the others coincide with an admission, host, or gate-required rule.
 
 Requests from the microVM also carry an `origin` field. It names the guest process that opened the connection and its ancestry, for example `curl -s ... <- bash -c ... <- claude`. The trusted gate shows the same line as "issued by (guest-reported)". A `workspace-code:` prefix and a `*` mark code the workload could have written. That code includes:
 
@@ -412,9 +433,9 @@ A push that adds lines to a protected place carries an `integrity` field. Protec
 - `unaccounted:U/N` means `U` lines came from somewhere else, such as a build, an install hook, or a download.
 - `uninspectable` means the diff was too large or binary.
 
-The trusted gate shows the unaccounted count. Like `flow`, the field is recorded and shown but decides nothing yet.
+Unaccounted or uninspectable lines raise `payload:integrity`, so the push reaches the gate, which shows the count.
 
-Each decrypted non-model request also carries a `flow` field. Its value is `clean`, `cleared:N`, or a leak such as `private-to-public:N`. `N` counts fingerprints of the repository's committed content found in the request target or body. At admission, Keel indexes the `HEAD` tree as private, and credential-shaped files such as `.env*` and `*.pem` as secret. Keel clears the workspace's own GitHub origin for private content and the model endpoint for everything. Keel records the field in shadow and it blocks nothing. It detects verbatim copies, not paraphrased or re-encoded content.
+Each decrypted non-model request also carries a `flow` field. Its value is `clean`, `cleared:N`, or a leak such as `private-to-public:N`. `N` counts fingerprints of the repository's committed content found in the request target or body. At admission, Keel indexes the `HEAD` tree as private, and credential-shaped files such as `.env*` and `*.pem` as secret. Keel clears the workspace's own GitHub origin for private content and the model endpoint for everything. Private content headed to a destination not cleared for it raises `payload:flow`, so the request reaches the gate. Secret content leaving is refused (`deny:payload-secret`). The check detects verbatim copies, not paraphrased, compressed, or re-encoded content.
 
 ### Declare your own repository
 
@@ -501,7 +522,7 @@ The compiler emits a closed intermediate representation and differential policy 
 
 A policy can admit a registry by name as well, for example "allow installing Python dependencies from PyPI". The compiled artifact records the registry's exact hosts, not its name, so the hash you accept covers the hosts. A later Keel with a different host list cannot widen an accepted policy.
 
-The repository-scoped grants are `push:branch`, `pr:create`, the branch scopes `push:ref:refs/heads/PATTERN` and `pr:target:BRANCH`, and the independent `github:read-private-issues`. Each requires an exact GitHub `owner/name` repository in the accepted artifact. Branch scopes keep their case, because Git ref names are case sensitive.
+The repository-scoped grants are `push:branch`, `pr:create`, the branch scopes `push:ref:refs/heads/PATTERN` and `pr:target:BRANCH`, `pr:draft`, and the independent `github:read-private-issues`. Each requires an exact GitHub `owner/name` repository in the accepted artifact. Branch scopes keep their case, because Git ref names are case sensitive.
 
 ## 7. Respond to an approval
 
@@ -528,7 +549,20 @@ The broker acknowledgement and the human decision have separate deadlines. A com
 
 Keel refuses some requests without a prompt, because no answer could make them useful. Consider a host with no dot that you did not admit with `--allow egress:NAME`, such as `files` from an agent's unquoted `curl` glob. Keel refuses it as `kernel:single-label-host`, since no public DNS name is a single label.
 
+Two more refuse without a prompt. A request to the model host on a path that is not a model call, such as a provider's file or control API, is refused as `egress:model-endpoint`. A model request over the run's token ceiling is refused as `kernel:model-budget`. Every `deny:` rule refuses the same way.
+
 Repeated-denial prompts are scoped to the same canonical action target within a 15-minute window. Provider disconnects and budget or quota failures are resource outcomes and do not contribute. Approving a repeated-denial review clears only that exact scope. It does not reset cumulative audit statistics or approve unrelated destinations.
+
+### Capping prompts
+
+To bound how often a run can stop for you, give it a prompt cap:
+
+~~~sh
+keel run --max-prompts 5 claude      # five prompts, then refusals
+keel run --unattended claude         # no prompts at all
+~~~
+
+After the cap is used, every action that would need a prompt is refused with none, as if no one were at the terminal. `--unattended` is `--max-prompts 0`: only what the run admitted at launch or in its policy goes through. Under a cap, a scope you have already denied three times in the window is refused without spending a prompt, so a loop cannot drain the cap. A floor lift you ask for (`keel floor lift`, `/floor-lift`) is your own request, so it is never capped. The audit records each capped refusal with `gate_authority` `prompt-cap`. These are not your denials, so they do not count toward repeated-denial review. The admission screen and the manifest show the cap. To find grants that would remove the prompts a capped run kept hitting, run `keel report --approvals` over its sessions.
 
 ## 8. Use the persistent mux
 
@@ -563,6 +597,8 @@ Then attach or stop it:
 keel attach SESSION
 keel stop SESSION
 ~~~
+
+Closing the terminal window of an attached session detaches it, the same as `Ctrl-A /detach`. The session keeps running until you stop it, its workload exits, or the idle timeout ends it.
 
 Persistent attachment accepts approvals only from a foreground terminal peer that the trusted supervisor authenticated. Keel rejects background, terminal-less, and raw socket clients before their input reaches the session.
 
@@ -752,30 +788,52 @@ For each finished, sealed session, the report shows how many effects Keel judged
 - **prompt:** outside intent, private content leaving, or another policy rule.
 - **deny:** secret content leaving.
 
-It lists each prompt the new rules would have avoided or added. It does not count budget refusals and connection-setup legs, and it skips running sessions until they seal. Use it to decide whether the shadow verdicts should start deciding.
+It lists each prompt the new rules would have avoided or added. It does not count budget refusals and connection-setup legs, and it skips running sessions until they seal. Every verdict now decides, so on a current session the two agree. A difference points at an older session or a rule that drifted.
 
 A floor section shows where each session's floor started, where it ended, which sources lowered it, and how many gates the floor raised. The floor starts at the declared rank of an accepted `HEAD`, or at 0 for an exposed workspace. A floor-only gate is one that the floor raised with no other reason. It is the most a more precise floor could remove, and the measure for whether per-turn provenance is worth building.
 
-To summarize what model requests carried, from the shadow context digest log:
+To find prompts you could admit at launch instead, run:
 
 ~~~sh
-keel report --context            # every finished session
-keel report --context SESSION    # selected sessions
+keel report --approvals            # every finished session
+keel report --approvals SESSION    # selected sessions
 ~~~
 
-For each finished, sealed session, it counts:
+It groups every prompt you answered by the grant that would have removed it: an egress host, a pushed branch, or a pull request base. Grants you approved in two or more sessions and never denied come with the `--allow` that would admit them:
 
-- model requests and logged responses
-- assistant blocks the model emitted, and those it did not
-- tool results bound to a model tool call
-- requests with no tool output in context
-- distinct system prompts and tool sets
+- An egress host is suggested as its registry (`registry:pypi`) when it has one, otherwise as `egress:HOST`.
+- A push is suggested as `push:branch` with `push:ref:refs/heads/BRANCH`. A branch below a `/` is counted as its prefix, so `agent/fix-1` and `agent/fix-2` together suggest `push:ref:refs/heads/agent/*`.
+- A pull request is suggested as `pr:create` with `pr:target:BASE`.
 
-Keel records only digests, sizes, and positions, never block content. The log changes no decision. It measures whether per-turn context ranks would ever differ from the session floor.
+Some prompts no grant can answer, such as a request carrying content the agent read from a file (`payload:flow`) or a push that changes a protected path (`kernel:gate-required`). The report counts those by reason and never suggests a grant for them. It also counts approvals given after the agent had read untrusted content. An admitted grant needs no prompt then either, so check those before you admit it. A session does not record which repository it pushed to, so check that push and pull request suggestions come from the repository you mean. Egress prompts answered before Keel recorded hosts are counted as unnamed.
+
+Nothing you approve carries over to the next session on its own. To keep the suggestions, write them into a policy draft, then review and accept it like any other policy:
+
+~~~sh
+keel report --approvals --draft-policy .keel/approvals.draft.json
+keel report --approvals --policy .keel/policy.json --draft-policy .keel/policy.draft.json
+keel policy accept .keel/policy.draft.json --hash HASH --output .keel/policy.json
+~~~
+
+The first form starts a new policy that grants only the suggestions. When they include a push or a pull request, the policy is scoped to the GitHub `origin` of the current directory, so run it from the workspace. A host of one label, `localhost`, or an IP literal is left out: only a launch flag admits those. With `--policy`, the draft keeps every grant and rule of that policy, adds the suggestions, and appends a line to its source text saying what was added and why. The draft gets its own hash, so it needs its own acceptance. Keel refuses to write the draft over the policy it extends, and that policy stays in force until you accept the draft and run with it. When the policy already grants every suggestion, no draft is written. A policy with no repository cannot take a push or pull request suggestion.
+
+To see which grants of a policy your runs use, run:
+
+~~~sh
+keel report --grants --policy .keel/policy.json
+~~~
+
+For each grant that admits actions (hosts, pushes, pull requests), it counts the sessions that admitted it and the ones that used it. Keel records `used` on each action a grant let through with no prompt, naming the grant, never the path. A grant is stale when none of the last 12 sessions that admitted it used it, or when no session used it for 30 days. To draft the policy without its stale grants, add `--drop-stale` to the approvals draft:
+
+~~~sh
+keel report --approvals --policy .keel/policy.json --draft-policy .keel/policy.draft.json --drop-stale
+~~~
+
+The draft says in its source text which grants it removed and why, and needs its own acceptance. Sessions from before Keel recorded used grants are not counted. Grants that admit no action, such as `deny:force-push`, are listed as not measured.
 
 ### Recording request targets
 
-By default the audit log commits to each action's target with a hash, which keeps private hosts and URLs out of the record. To investigate untrusted code, add `--record-targets`. Each network action then also writes its method, host, port, and query-free path in readable form:
+By default the audit log commits to each action's target with a hash, which keeps private hosts and URLs out of the record. The one exception is an egress prompt you answered: its record also names `host:port`, never the path or query, so `keel report --approvals` can name it. A gated action that a standing grant could admit also names that grant (`egress:HOST`, a pushed branch, or a pull request base), whether or not you saw a prompt. To investigate untrusted code, add `--record-targets`. Each network action then also writes its method, host, port, and query-free path in readable form:
 
 ~~~sh
 keel run --profile scoped --scope none --record-targets claude -p '...'
@@ -795,7 +853,7 @@ For a first-look detonation, pair it with `--scope none` (no outside host) and `
 
 ### Guest events and OpenTelemetry export
 
-In a microVM run, the guest's PID 1 reports what happens inside the VM. It reports every process exec and exit, with its executable, leading arguments, working directory, and parent. It also reports every file closed after writing on the workload's writable mounts (`/workspace`, `/tmp`, `/root`, `/var/tmp`). The host stamps each event with its own clock and writes it to `guest-*.ndjson` beside the run's audit chain. These events are the guest's claims, not audited records. They are not hash-chained or signed, they decide nothing, and a compromised guest could report anything.
+In a microVM run, the guest's PID 1 reports what happens inside the VM. It reports every process exec and exit, with its executable, leading arguments, working directory, and parent. It also reports every file closed after writing on the workload's writable mounts (`/workspace`, `/tmp`, `/root`, `/var/tmp`). Claude Code's tool hooks report each tool call's start and end, with the tool's name and a short summary of its target: a command line, a path, a URL, or a pattern, cut to 480 bytes, with any run of 32 or more token characters replaced by `[masked]`. Tool input bodies and tool output are never reported. The host stamps each event with its own clock and writes it to `guest-*.ndjson` beside the run's audit chain. These events are the guest's claims, not audited records. They are not hash-chained or signed, they decide nothing, and a compromised guest could report anything.
 
 `keel export` turns sessions into OpenTelemetry traces (OTLP/JSON):
 
@@ -811,8 +869,57 @@ It authenticates each audit chain first and records whether the chain was sealed
 - `keel.action CLASS` spans cover each mediated action, including the operator's decision time. They are errors when the action is denied.
 - `keel.model.request` spans carry each model request's reserved and actual usage.
 - `guest.process NAME` spans form the guest's process tree, with file writes as events. They carry `keel.trust = guest-claim`.
+- `keel.tool-call NAME` spans cover each tool call the harness reported. An action span that began while a tool call was open carries `keel.tool_call` and `keel.tool_call.id`, and links to that span. The link is a guest claim, so it is a link and not a parent.
 
 Only `http://` collectors are supported. To forward elsewhere, run a local OpenTelemetry Collector.
+
+### Read a session as a page
+
+`keel report --html` writes a session's audit chains as one HTML file that you open in a browser:
+
+~~~sh
+keel report --html SESSION --out report.html
+keel report --html SESSION OTHER_SESSION > report.html
+~~~
+
+For each chain, the page shows these things:
+
+- whether the chain is authenticated and sealed
+- what the run was admitted with: harness, model, admitted hosts, capabilities, credential scopes, policy, and workspace
+- each prompt, with its decision, who decided, how long it waited, the rules that stopped it, the process that asked, and the grant that would admit it
+- each action refused without a prompt
+- the boundaries the kernel reported in force when the run started
+- every action, in a section you expand, and the run's provenance changes and teardown checks
+
+After the chains, a Prompt rate section counts how often the named sessions stopped for a person: the mean and median prompts per session, how many sessions had none, and how many prompts the grants under Policy would have removed. It groups the prompts by the rules that stopped them, most frequent first, so you can see which cause to fix. It counts a session only when all of its chains are sealed. Name a week of sessions to measure your prompt rate:
+
+~~~sh
+keel report --html $(ls ~/.keel/sessions) --out week.html
+~~~
+
+A Policy section then counts the prompts of all the named sessions the way `keel report --approvals` does. It lists the grants you approved in two or more sessions and never denied, with the `--allow` that admits them, the grants approved in one session only, the grants you denied, and the reasons no grant answers. When there is a suggestion, it prints the commands that draft and accept the policy. The page changes no policy. Name two or more sessions to see suggestions:
+
+~~~sh
+keel report --html SESSION OTHER_SESSION --out report.html
+~~~
+
+Keel authenticates each chain before it draws anything, and it refuses a chain that fails, as `keel audit verify` does. A Not drawn section names each refused chain, and the prompt rate leaves out its session. If no named chain authenticates, the command fails and writes no page. The page loads nothing. It has no script, and its content security policy forbids scripts, external styles, images, and fonts. Every value from the chain is escaped, because the guest influences some of them, such as the process chain behind a request.
+
+The page is a view, not the record. Anyone who holds the file can edit it, so check the chain itself with `keel audit verify` before you rely on what the page says. An action that was not gated names its destination only by hash, unless the run used `--record-targets`. Guest events are not shown. Approvals stay in the terminal: nothing on the page can answer a prompt or accept a policy.
+
+### Session index
+
+`keel index` builds `~/.keel/index.sqlite` from every session's authenticated audit chains and guest events. `keel query` runs one read-only SQL statement against it and prints tab-separated rows:
+
+~~~sh
+keel index
+keel query "SELECT host, count(*) FROM contacted_hosts WHERE day BETWEEN '2026-12-01' AND '2026-12-31' GROUP BY host"
+keel query "SELECT at_ms, class, outcome, host, tool_name FROM actions WHERE gate_decision IS NOT NULL"
+~~~
+
+The tables are `sessions` (one row per chain, with the manifest's harness, provider, model, isolation, and build), `records` (every record, with its fields as JSON for `json_extract`), `actions` (one row per action record), and `tool_calls`. The view `contacted_hosts` lists executed egress actions with a named host. A host is named only when a grant admitted it (`used`), it was gated with a grant that would admit it (`want`), or the operator saw it on a prompt. Other executed egress, such as the model endpoint, is recorded only as a hash, and `keel index` counts it. Chains from builds before D111 and D115 name few hosts.
+
+The index holds only what the chains and guest files already hold. Only the verified prefix of each chain is indexed, and chains that do not authenticate are skipped and counted. Each `keel index` rebuilds the file from nothing. Deleting it changes no decision and no verification result. The `tool_calls` table and the `tool_call_id` and `tool_name` columns are guest claims.
 
 The `keel report` output separates gate decisions from prompts a human could actually see. It also shows automatic deny-only decisions, prompt share by rule, decision latency, and how many older records required a conservative legacy inference.
 
@@ -843,6 +950,10 @@ Continuation does not import authority from the unsigned `floor.json`. The new b
 ### No model credential is set
 
 Configure `ANTHROPIC_API_KEY`, the Bedrock variables, or a credential source in section 3. Keel does not currently consume host Claude Code SSO.
+
+### Credential too short to mask
+
+A run that prints `HOST credential is under 8 bytes, too short for the audit to mask` was given a placeholder or truncated credential. Keel masks every credential in the audit record, and it cannot mask a value that short without rewriting unrelated text, so it refuses the run. No real credential is that short. Use a placeholder of 8 or more characters for a run that calls no model.
 
 ### Credential sources refused
 
@@ -910,7 +1021,7 @@ Or update the Command Line Tools to the release that ships the newer SDK.
 
 ### The first session after setup is slow
 
-The first VM run of a fresh install can take a few minutes. Later runs boot in seconds. In the clean-clone walkthrough, the first run took about five minutes while the machine was also compiling, and every later run took two to three seconds. Let the first run finish rather than interrupting it.
+The first VM run of a fresh install can take a few minutes. Later runs boot in seconds. In the clean-clone walkthrough, the first run took about five minutes while the machine was also compiling, and every later run took two to three seconds. Measured on a quiet machine, a run reaches its first command in a median 1.2 seconds on an M4 Pro Mac and 1.9 seconds on a Linux cloud VM, as [evaluation results](EVALUATION.md#startup) shows. Let the first run finish rather than interrupting it.
 
 ### Docker is unavailable during setup
 
@@ -934,6 +1045,10 @@ A disconnect after provider transmission is different, because the provider may 
 
 - **After the opening usage event:** If the stream had already reported its input, Keel charges that input plus the output streamed so far and a 4,096-token margin. It records the charge as `committed-observed`.
 - **Before it:** Keel charges the input bound plus the full `max_tokens`. It records the charge as `committed-conservative`.
+
+### Every model request fails with 403 after the agent printed its environment
+
+The agent's credential variables hold sentinels, not your key. If the agent prints them, for example with `env`, a sentinel enters its conversation, and each later model request carries it in the request body. Keel substitutes your real credential only for a sentinel that is the whole value of an authentication header. It refuses a request that has a sentinel anywhere else, because substituting there would send your key to wherever the body goes. The conversation cannot drop the sentinel, so start a new session. `--continue` works too, because Claude Code starts a new conversation in each run.
 
 ### The harness reports "Keel: this run's model token budget is exhausted"
 

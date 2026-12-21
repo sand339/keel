@@ -517,11 +517,18 @@ fn create_control(
             )?;
         }
     }
-    write!(file, "exec /usr/local/bin/keel-launch keel-harness")?;
+    // The harness runs as a child rather than replacing this shell. tmux
+    // ends its session as soon as the pane's command exits, so a workload
+    // that printed and exited within its first frame lost that output to
+    // the operator. The pause gives tmux time to paint the last frame.
+    write!(file, "/usr/local/bin/keel-launch keel-harness")?;
     for argument in &request.harness_args {
         write!(file, " {}", shell_quote(argument))?;
     }
     writeln!(file)?;
+    writeln!(file, "status=$?")?;
+    writeln!(file, "sleep 1")?;
+    writeln!(file, "exit \"$status\"")?;
     file.sync_all()?;
     Ok(root)
 }
@@ -590,6 +597,7 @@ mod tests {
             provenance: ProvenanceMode::Floor,
             reuse_connections: false,
             record_targets: false,
+            max_prompts: None,
             ephemeral_workspace: false,
             idle_timeout_hours: None,
             extraction_schemas_hash: None,

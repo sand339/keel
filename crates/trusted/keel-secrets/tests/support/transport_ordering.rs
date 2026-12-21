@@ -241,6 +241,7 @@ fn provenance_is_recorded_before_first_response_byte_is_delivered() {
         &mut Cursor::new(response),
         &mut OrderedWriter(Arc::clone(&observed)),
         "ordered response",
+        &super::echo::Echoes::default(),
         move || {
             callback.store(true, Ordering::Release);
             Ok(())

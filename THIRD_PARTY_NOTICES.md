@@ -31,12 +31,21 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
+## SQLite
+
+The `keel` command embeds SQLite through the `rusqlite` and `libsqlite3-sys`
+crates (MIT), built from the bundled amalgamation, for the session index
+(`keel index`, `keel query`). SQLite is in the public domain
+(https://sqlite.org/copyright.html).
+
 ## Components downloaded during setup
 
 `keel setup` downloads the following components on the user's machine to
-build the local runtime and guest image. They are not included in, or
-redistributed by, this repository; each is used under its own license or
-terms. See [Pinned artifacts](docs/ARTIFACTS.md) for versions and sources.
+build the local runtime and guest image. They are not included in this
+repository; each is used under its own license or terms. Releases are source
+only and redistribute none of them: setup fetches each one on the user's
+machine. See [Pinned artifacts](docs/ARTIFACTS.md) for
+versions and sources.
 
 | Component | License or terms |
 |---|---|
@@ -46,6 +55,8 @@ terms. See [Pinned artifacts](docs/ARTIFACTS.md) for versions and sources.
 | `agent-browser` (vercel-labs) | Apache-2.0 |
 | Deno | MIT |
 | vmette | MIT |
+| Cloud Hypervisor (Linux hosts) | Apache-2.0 AND BSD-3-Clause |
+| virtiofsd (Linux hosts, built from crates.io) | Apache-2.0 AND BSD-3-Clause |
 
 Rust crate dependencies are listed in `Cargo.lock`, and their licenses are
 checked by `cargo deny check licenses` against `deny.toml`.

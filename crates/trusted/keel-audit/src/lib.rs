@@ -2,7 +2,7 @@
 #![doc = "Trusted append-only audit primitives for Keel."]
 
 use keel_kernel::{
-    AuditEvent, AuditSink, ContextEvent, EnforcementStateEvent, ExtractionEvent, GateDecision,
+    ActionClass, AuditEvent, AuditSink, EnforcementStateEvent, ExtractionEvent, GateDecision,
     ModelReservationEvent, ModelUsageEvent, ProvenanceEvent, ProvenanceMode, ReportedOutcomeEvent,
     RunAdmittedEvent, RunResourceEvent, RunTeardownEvent, StructuralRejectionEvent,
 };
@@ -32,6 +32,10 @@ const HASH_DOMAIN: &[u8] = b"keel-audit-record-v1\0";
 const SIGNATURE_DOMAIN: &[u8] = b"keel-audit-signature-v1\0";
 const REDACTED: &str = "[REDACTED]";
 const SEAL_EVENT: &str = "audit.sealed";
+/// The first record of a chain names the chain format. A chain without it is
+/// version 1, as every chain v0.1.x wrote is.
+const FORMAT_FIELD: &str = "audit_format";
+const FORMAT_VERSION: &str = "1";
 const RECEIPT_DOMAIN: &[u8] = b"keel-teardown-receipt-v1\0";
 
 /// Per-run audit signing or verification key.
@@ -148,7 +152,7 @@ impl Redactor {
     ///
     /// # Errors
     ///
-    /// Returns an error if any configured value is empty.
+    /// Returns an error if any configured value is shorter than [`MIN_REDACTION_BYTES`].
     pub fn new(secrets: impl IntoIterator<Item = impl Into<String>>) -> Result<Self, AuditError> {
         let mut forms = Secrets(encoded_forms(secrets)?);
         normalize(&mut forms.0);
@@ -161,7 +165,7 @@ impl Redactor {
     ///
     /// # Errors
     ///
-    /// Returns an error if any value is empty, or the set is unavailable.
+    /// Returns an error if any value is shorter than [`MIN_REDACTION_BYTES`], or the set is unavailable.
     pub fn add(
         &self,
         secrets: impl IntoIterator<Item = impl Into<String>>,
@@ -189,6 +193,12 @@ impl Redactor {
     }
 }
 
+/// The shortest value a redactor accepts. Every occurrence of each value and
+/// its encoded forms is replaced, so a shorter value, such as a one-character
+/// placeholder key, would rewrite unrelated text across the whole record. No
+/// real credential is this short, so a shorter one is refused, not ignored.
+pub const MIN_REDACTION_BYTES: usize = 8;
+
 /// Each value with its percent-encoded and base64 forms. Every copy of a
 /// secret made here is wiped when it is no longer needed: the inputs and each
 /// encoded form.
@@ -196,7 +206,10 @@ fn encoded_forms(
     secrets: impl IntoIterator<Item = impl Into<String>>,
 ) -> Result<Vec<String>, AuditError> {
     let mut originals = secrets.into_iter().map(Into::into).collect::<Vec<String>>();
-    if originals.iter().any(String::is_empty) {
+    if originals
+        .iter()
+        .any(|secret| secret.len() < MIN_REDACTION_BYTES)
+    {
         originals.zeroize();
         return Err(AuditError::InvalidRedaction);
     }
@@ -443,6 +456,15 @@ impl AuditSink for KernelAudit {
                 serde_json::to_string(&event.rules).map_err(|error| error.to_string())?,
             ),
         ]);
+        // Normal-form grants from the trusted parser: what a gated action
+        // asked for (D111) and what admitted an ungated one (D115). A host or
+        // branch name, never a path or query.
+        for (name, grants) in [("want", &event.want), ("used", &event.used)] {
+            if !grants.is_empty() {
+                let grants = serde_json::to_string(grants).map_err(|error| error.to_string())?;
+                fields.insert(name.to_owned(), grants);
+            }
+        }
         if let Some(detail) = event.target_detail.filter(|_| self.record_targets) {
             fields.insert("target".to_owned(), detail);
         }
@@ -453,6 +475,19 @@ impl AuditSink for KernelAudit {
             fields.insert("integrity".to_owned(), integrity);
         }
         if let Some(gate) = event.gate {
+            // The operator saw this host on the trusted screen and answered;
+            // naming it lets a report suggest admitting it (PLAN D109).
+            if let (ActionClass::Egress, Some(host), true) = (
+                event.class,
+                event.target_host,
+                gate.prompt_presented
+                    && matches!(
+                        gate.decision,
+                        GateDecision::Approve | GateDecision::ApproveGrant | GateDecision::Deny
+                    ),
+            ) {
+                fields.insert("gate_host".to_owned(), host);
+            }
             fields.insert(
                 "gate_decision".to_owned(),
                 match gate.decision {
@@ -541,40 +576,6 @@ impl AuditSink for KernelAudit {
             fields: BTreeMap::from([
                 ("manifest".to_owned(), event.manifest),
                 ("manifest_sha256".to_owned(), encode_hex(&event.digest)),
-            ]),
-        })
-    }
-
-    fn record_context(&mut self, event: ContextEvent) -> Result<(), String> {
-        let described = event
-            .described
-            .iter()
-            .map(|block| {
-                serde_json::json!({
-                    "place": block.place,
-                    "kind": block.kind,
-                    "bytes": block.bytes,
-                    "digest": encode_hex(&block.digest),
-                    "tool_use": block.tool_use,
-                })
-            })
-            .collect::<Vec<_>>();
-        let sequence = event
-            .sequence
-            .iter()
-            .map(|digest| encode_hex(digest))
-            .collect::<Vec<_>>();
-        self.write(AuditPayload {
-            timestamp_ms: timestamp_ms()?,
-            event: "kernel.model-context".to_owned(),
-            action_id: Some(event.action_id),
-            fields: BTreeMap::from([
-                ("phase".to_owned(), event.phase.to_owned()),
-                ("sequence".to_owned(), sequence.join(" ")),
-                (
-                    "blocks".to_owned(),
-                    serde_json::to_string(&described).map_err(|error| error.to_string())?,
-                ),
             ]),
         })
     }
@@ -773,7 +774,12 @@ fn writer_loop(
     let mut failed: Option<AuditError> = None;
     while let Ok(message) = receiver.recv() {
         match message {
-            WriterMessage::Record(payload, response) => {
+            WriterMessage::Record(mut payload, response) => {
+                if seq == 0 {
+                    payload
+                        .fields
+                        .insert(FORMAT_FIELD.to_owned(), FORMAT_VERSION.to_owned());
+                }
                 let result = if let Some(error) = &failed {
                     Err(error.clone())
                 } else {
@@ -977,6 +983,12 @@ fn walk_verified_file(
                 expected: expected_seq,
                 actual: record.seq,
             });
+        }
+        if record.seq == 0
+            && let Some(version) = record.payload.fields.get(FORMAT_FIELD)
+            && version != FORMAT_VERSION
+        {
+            return Err(AuditError::UnsupportedFormat(version.clone()));
         }
         if let Some(run_id) = &expected_run_id {
             if record.run_id != *run_id {
@@ -1259,6 +1271,8 @@ pub enum AuditError {
     Mac(u64),
     /// Record uses Keel's retired 32-byte MAC format.
     LegacySignature(u64),
+    /// The chain names a format version this build does not read.
+    UnsupportedFormat(String),
     /// The stream ended without a signed terminal seal.
     Unsealed,
     /// A seal contained an invalid count, tip, or shape.
@@ -1274,7 +1288,10 @@ pub enum AuditError {
 impl fmt::Display for AuditError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidRedaction => formatter.write_str("redaction values cannot be empty"),
+            Self::InvalidRedaction => write!(
+                formatter,
+                "redaction values must be at least {MIN_REDACTION_BYTES} bytes"
+            ),
             Self::InvalidRunId => formatter.write_str("invalid audit run identifier"),
             Self::RandomUnavailable => formatter.write_str("audit randomness unavailable"),
             Self::InvalidSigningKey => formatter.write_str("invalid audit signing key"),
@@ -1297,6 +1314,10 @@ impl fmt::Display for AuditError {
             Self::LegacySignature(seq) => write!(
                 formatter,
                 "legacy audit signature at record {seq}; verify with the Keel version that created it"
+            ),
+            Self::UnsupportedFormat(version) => write!(
+                formatter,
+                "audit chain format {version:?} is newer than this Keel; verify with a later version"
             ),
             Self::Unsealed => {
                 formatter.write_str("audit stream is incomplete: terminal seal missing")
@@ -1542,12 +1563,15 @@ mod tests {
                 target_kind: "network",
                 target_hash: [0x22; 32],
                 target_detail: Some("POST unlisted.example:443/token-123".to_owned()),
+                target_host: Some("unlisted.example:443".to_owned()),
                 outcome: AuditOutcome::Denied,
                 intent: "outside",
                 flow: "clean".to_owned(),
                 origin: None,
                 integrity: None,
                 rules: vec!["kernel:out-of-scope".to_owned()],
+                want: Vec::new(),
+                used: Vec::new(),
                 gate: None,
                 denial: None,
             })
@@ -1581,12 +1605,15 @@ mod tests {
                 target_kind: "network",
                 target_hash: [0x11; 32],
                 target_detail: Some("GET unlisted.example:443/beacon".to_owned()),
+                target_host: Some("unlisted.example:443".to_owned()),
                 outcome: AuditOutcome::Denied,
                 intent: "inside",
                 flow: "clean".to_owned(),
                 origin: None,
                 integrity: None,
                 rules: vec!["repeated-denials-same-scope".to_owned()],
+                want: Vec::new(),
+                used: Vec::new(),
                 gate: None,
                 denial: Some(DenialTelemetry {
                     origin: DenialOrigin::Operator,

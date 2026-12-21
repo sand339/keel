@@ -1,0 +1,134 @@
+{
+  "format": 1,
+  "created": "20261220T050031Z",
+  "revision": "09f65815dd2e3d46bf905eb36c6b73aff1413026",
+  "uncommitted_paths": [],
+  "platform": {
+    "system": "Linux",
+    "release": "6.8.0-155-generic",
+    "machine": "x86_64",
+    "cpus": 8,
+    "cpu": "AMD EPYC-Turin Processor",
+    "memory_bytes": 16761266176,
+    "os_version": "Ubuntu 24.04.5 LTS"
+  },
+  "tools": {
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+    "python": "3.12.3",
+    "tokei": "tokei 15.0.0 compiled with serialization support: json",
+    "git": "git version 2.43.0"
+  },
+  "installed_artifacts": {
+    "images/keel-phase1-initramfs.cpio.zst": "2d2d0acb426195cfd3ba4c0e3450d1faab0e2edf321965834eb7f59affc395f8",
+    "images/keel-phase1-rootfs.squashfs": "284dcfd94624ba788c6022065b325ffbcca6f7ad95fff49121a9cf4fea16ff28",
+    "images/kernel-release": "b203794da050c11fc65abb590e55acd7a385e5fa9cc375a591fdbac0adca34f1",
+    "images/vmlinuz-virt": "c45fdd18938a21fb3278fa79edc3794431cb49d3e52538ba7aaebb298379d1f2",
+    "bin/cloud-hypervisor": "448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc",
+    "bin/deno": "ce6a052beb97c2b92de67077e3f3924ba7c9661ede0d8dc2f66a116a3c841f21",
+    "bin/keel": "680d9acefcbfe2a739ddb4244de2d19712e731dad2ef433289487bb27ee84641",
+    "bin/keel-ch": "acde89a0ea1a74d1d27c7988f6fd1416b7904dd510e54722e50f2cf448e69b36",
+    "bin/keel-extract": "c30a89443e3c01d0e371b4d21b9536817fa9846f6c6c29b51d704c8e95d98a2c",
+    "bin/keel-input-runtime": "b563a4ff9b8816f8cef447f705ae5385f0790954e0b345558d041167b9efe4d9",
+    "bin/keel-render-spike": "dfe79fad82a06da5730706c977803ea8e84980fa9d26f9399e9bc5979b1927ee",
+    "bin/keel-runtime": "fe314f445624273cbb0bee6b2dd4d3b1b17629e2017432c6fb64773684851ea8",
+    "bin/keel-v8-sdk.ts": "acf0942eb3f27ea957c10ba7f31af3a80d07e8f25f61df167be83f1937c2b942",
+    "bin/keel-xterm-renderer": "f7ae1c6ab396c7c1c44ff0074251994b7f55644faed5b6b00ba9b488ee93bc8e",
+    "bin/virtiofsd": "8ba2b48529e056f744c88dea4b9d7f903abea486d0c62dc6dbca86a49b4d94e8"
+  },
+  "admitted_artifacts": [
+    {
+      "cloud_hypervisor": "448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc",
+      "initramfs": "2d2d0acb426195cfd3ba4c0e3450d1faab0e2edf321965834eb7f59affc395f8",
+      "kernel": "c45fdd18938a21fb3278fa79edc3794431cb49d3e52538ba7aaebb298379d1f2",
+      "renderer": "f7ae1c6ab396c7c1c44ff0074251994b7f55644faed5b6b00ba9b488ee93bc8e",
+      "rootfs": "284dcfd94624ba788c6022065b325ffbcca6f7ad95fff49121a9cf4fea16ff28",
+      "runtime": "fe314f445624273cbb0bee6b2dd4d3b1b17629e2017432c6fb64773684851ea8",
+      "trusted_runtime": "b563a4ff9b8816f8cef447f705ae5385f0790954e0b345558d041167b9efe4d9",
+      "virtiofsd": "8ba2b48529e056f744c88dea4b9d7f903abea486d0c62dc6dbca86a49b4d94e8",
+      "vz_backend": "acde89a0ea1a74d1d27c7988f6fd1416b7904dd510e54722e50f2cf448e69b36"
+    }
+  ],
+  "environment": {
+    "model_variables_removed": [
+      "ANTHROPIC_",
+      "AWS_",
+      "CLAUDE_CODE_USE_",
+      "KEEL_AWS_",
+      "KEEL_MODEL_",
+      "OPENROUTER_"
+    ],
+    "ANTHROPIC_API_KEY": "keel-evidence-placeholder",
+    "KEEL_INSTALL_DIR": "default",
+    "KEEL_CONFIG": "default"
+  },
+  "commands": {
+    "claims": "python3 ci/check_claims.py",
+    "invariants": "python3 ci/check_invariants.py",
+    "e2e": "python3 ci/e2e.py --keel ~/.local/bin/keel --out /tmp/kev-20261220T050031Z/e2e --case doctor --case v8-vm --case refusals --case credential-sources --case v8-fetch",
+    "faults": "python3 ci/faults.py",
+    "eval": "python3 ci/eval.py --keel ~/.local/bin/keel --out /tmp/kev-20261220T050031Z/eval",
+    "measure": "python3 ci/measure.py --keel ~/.local/bin/keel --out /tmp/kev-20261220T050031Z/measure --runs 20"
+  },
+  "outcomes": {
+    "claims": {
+      "exit": 0,
+      "seconds": 0.0,
+      "claims": 15,
+      "objectives": 9,
+      "tests": 110,
+      "gaps": 4
+    },
+    "invariants": {
+      "exit": 0,
+      "seconds": 3.8
+    },
+    "e2e": {
+      "exit": 0,
+      "seconds": 16.1,
+      "cases": 5,
+      "PASS": 5,
+      "by_case": {
+        "doctor": "PASS",
+        "v8-vm": "PASS",
+        "refusals": "PASS",
+        "credential-sources": "PASS",
+        "v8-fetch": "PASS"
+      }
+    },
+    "faults": {
+      "exit": 0,
+      "seconds": 9.5
+    },
+    "eval": {
+      "exit": 0,
+      "seconds": 103.3,
+      "cases": 13,
+      "PASS": 13,
+      "by_case": {
+        "confinement": "PASS",
+        "network-escape": "PASS",
+        "sentinel-misuse": "PASS",
+        "audit-tamper": "PASS",
+        "credential-scan": "PASS",
+        "approval-binding": "PASS",
+        "terminal-forgery": "PASS",
+        "destination-confusion": "PASS",
+        "loop-and-exhaustion": "PASS",
+        "provenance-floor": "PASS",
+        "gate-flood": "PASS",
+        "prompt-cap": "PASS",
+        "registry-publish": "PASS"
+      }
+    },
+    "measure": {
+      "exit": 0,
+      "seconds": 122.7
+    }
+  },
+  "sessions": {
+    "e2e": 5,
+    "eval": 14,
+    "measure": 23
+  }
+}

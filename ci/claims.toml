@@ -44,6 +44,27 @@ negative = [
 ]
 
 [[claim]]
+id = "O1-credential-echo"
+objective = 1
+statement = "A credential that a host repeats in its response does not reach the workload, and a workload request that carries a held credential is refused before it is sent (PLAN D118)."
+limit = "Forms honest servers emit: raw, percent, JSON and HTML escapes, base64 at each alignment, hex, and 16-byte fragments. A malicious credentialed host is out of scope: it holds the credential. The model endpoint is exempt from the request refusal."
+environment = ["macos-aarch64"]
+positive = [
+    "test:a_response_without_a_credential_passes_byte_for_byte",
+    "test:the_token_inside_a_basic_value_is_held_too",
+]
+negative = [
+    "test:an_echoed_credential_is_masked_in_every_form_at_every_split",
+    "test:at_most_three_bytes_of_a_split_echo_leave_before_it_is_recognized",
+    "test:a_credentialed_response_that_is_encoded_is_refused_before_any_byte_leaves",
+    "test:a_request_that_carries_a_held_credential_is_refused_and_recorded_unsent",
+    "test:an_echoed_credential_never_reaches_the_guest",
+]
+gaps = [
+    "No live host echoes a credential on request, so the evidence is unit and fuzz tests; E2E shows only that real traffic is not refused or altered.",
+]
+
+[[claim]]
 id = "O1-credential-sources"
 objective = 1
 statement = "A stored credential source is read only from a file the operator owns, outside the workspace, and only for the provider a run selected."
@@ -99,6 +120,8 @@ negative = [
     "test:a_rebuilt_request_names_only_the_connected_host",
     "test:a_request_target_is_always_reduced_to_a_path_on_the_authorized_host",
     "test:receive_pack_commands_survive_malformed_requests",
+    "test:a_registry_write_gates_and_needs_rank_two",
+    "eval:registry-publish",
     "invariant:I5",
     "invariant:I11",
 ]
@@ -207,6 +230,8 @@ positive = [
 negative = [
     "eval:terminal-forgery",
     "eval:gate-flood",
+    "eval:prompt-cap",
+    "test:a_prompt_cap_refuses_past_its_limit_and_for_repeated_denials",
     "test:a_long_request_path_cannot_fill_the_trusted_screen",
     "test:untrusted_gate_text_is_quoted_and_bounded",
     "test:escape_denies_and_renderer_frames_are_suspended_in_trusted_mode",

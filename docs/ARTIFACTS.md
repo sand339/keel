@@ -15,7 +15,7 @@ guest architecture and defaults to the architecture of the build host.
 
 | Artifact | Version | Source | Pinned in |
 |---|---|---|---|
-| Guest Linux kernel (`linux-virt`) and its modules, aarch64 and x86_64 | 6.12.115-r0 | Alpine Linux v3.21 `main` (`dl-cdn.alpinelinux.org`) | `spikes/fetch-guest-kernel.sh` |
+| Guest Linux kernel (`linux-virt`) and its modules, aarch64 and x86_64 | 6.12.120-r0 | Alpine Linux v3.21 `main` (`dl-cdn.alpinelinux.org`) | `spikes/fetch-guest-kernel.sh` |
 | Claude Code (Linux arm64 or x64 musl) | 2.1.287 | `downloads.claude.ai` | `spikes/build-phase1-image.sh` |
 | `agent-browser` (musl arm64 or x64 binary from the npm package) | 0.38.2 | `registry.npmjs.org` | `spikes/build-phase1-image.sh` (package and binary checksums) |
 | Deno (host: macOS arm64, Linux x86_64 and aarch64) | 2.9.7 | GitHub releases, `denoland/deno` | `spikes/fetch-deno.sh` |
@@ -87,6 +87,55 @@ image digests in its admission manifest (`kernel.run-admitted`).
 To refresh a lock, run `spikes/lock-guest-packages.sh` (with
 `KEEL_GUEST_ARCH=x86_64` for the x86_64 lock). Review the diff of the lock
 file, Chromium's version especially. Then follow the steps below from step 3.
+
+## Guest patch cadence
+
+Because the guest is locked, its security fixes arrive only through a refresh
+and a release. The *Guest patches* workflow
+(`.github/workflows/guest-patches.yml`) runs every Monday in the private
+repository, and on demand:
+
+1. **Watch.** `ci/guest_advisories.py` maps each locked package to its Alpine
+   source package through the branch's `APKINDEX`, and compares the locked
+   version against every fix in Alpine's security database
+   (`secdb.alpinelinux.org`) for that source. It also lists locked versions the
+   mirror has superseded, and a guest kernel that is behind its branch.
+   `cargo deny check advisories` does the same for Rust dependencies. The job
+   fails when any of them finds something, and the failure is the notice.
+2. **Refresh.** Both locks are regenerated on native runners for each
+   architecture.
+3. **Boot.** When a lock changed, the refreshed x86_64 image is built and
+   booted under KVM, and must pass `keel doctor`, the end-to-end cases that
+   call no model, and the adversarial evaluation.
+4. **Propose.** The workflow then opens or updates one pull request on the
+   `guest-patches` branch, with the advisory report in its body. The aarch64
+   image is not booted in CI, so run the Mac end-to-end cases before merging.
+
+The kernel is not refreshed automatically: its pin carries a checksum and a
+configuration check, so follow [Updating a pin](#updating-a-pin) when the watch
+reports it. The workflow needs the repository setting that lets GitHub Actions
+create pull requests. Pull requests opened with the workflow's token do not
+trigger CI, so the boot step above stands in for the `linux-vm` job. To run
+the watch locally, use `python3 ci/guest_advisories.py`; it needs `curl` and
+the network, and `--json` prints the findings as JSON.
+
+A merged refresh ships in the next release. [SECURITY.md](../SECURITY.md)
+states what this does and does not promise.
+
+## Pinned guest images
+
+Releases ship no guest images (D129), so no release has this lock yet.
+The mechanism stays for a later release. A lock pins its built guest images in `spikes/guest-images.lock`: for each
+guest architecture, the release asset and SHA-256 of `kernel/Image`,
+`kernel/release`, the root disk, and the initramfs. The lock also records the
+SHA-256 of the image build's inputs (`keel setup --image-inputs`): every file
+under `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/`, `spikes/`,
+and `images/`, except Markdown, hidden paths, `target/`, and the lock. Setup
+downloads the images only when the checkout's inputs match, and refuses a
+file whose digest differs. Elsewhere it builds them as above. The release
+workflow (`.github/workflows/release-images.yml`) writes the lock with
+`ci/write-guest-lock.py`. A downloaded image keeps a tag working after Alpine
+prunes the package versions its lock names.
 
 ## Updating a pin
 

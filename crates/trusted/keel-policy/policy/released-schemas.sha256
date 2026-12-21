@@ -1,0 +1,5 @@
+# SHA-256 of every Cedar schema text a release shipped, oldest first.
+# An accepted policy carries the schema text it was accepted under; it loads
+# only if that text is listed here. Add a line when the schema changes; never
+# remove one (PLAN D119).
+58f35102cd82665f58b6501a2be5154e395d0bd3648b10b037a6d55f1aafa163 v0.1.0

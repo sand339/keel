@@ -1,0 +1,155 @@
+name: Guest patches
+
+# Weekly: reports guest packages, the guest kernel, and Rust dependencies that
+# have a published security fix, then refreshes both guest package locks and,
+# when they changed, boots the refreshed x86_64 image under KVM and opens a
+# pull request. SECURITY.md states the cadence; docs/ARTIFACTS.md, "Guest
+# patch cadence", describes the steps.
+#
+# Runs only in the private repository: the public snapshot carries this file
+# but has no business opening pull requests against itself.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    if: github.repository == 'sand339/keel-private'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+      - name: Install cargo-deny
+        run: cargo install --locked --version 0.20.2 cargo-deny
+      - name: Guest packages and kernel against Alpine's security database
+        id: guest
+        continue-on-error: true
+        run: python3 ci/guest_advisories.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash -o pipefail {0}
+      - name: Rust dependencies against RustSec
+        id: rust
+        continue-on-error: true
+        run: cargo deny check advisories
+      - name: Fail when anything needs a release
+        if: steps.guest.outcome == 'failure' || steps.rust.outcome == 'failure'
+        run: |
+          echo "::error::a guest package, the guest kernel, or a Rust dependency has a fix the next release must take"
+          exit 1
+
+  lock:
+    if: github.repository == 'sand339/keel-private'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            lock: guest-packages-x86_64.lock
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            lock: guest-packages.lock
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Resolve the current Alpine packages
+        env:
+          KEEL_GUEST_ARCH: ${{ matrix.arch }}
+        run: sh spikes/lock-guest-packages.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lock-${{ matrix.arch }}
+          path: spikes/${{ matrix.lock }}
+          if-no-files-found: error
+
+  refresh:
+    needs: lock
+    if: github.repository == 'sand339/keel-private'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      ANTHROPIC_API_KEY: ci-placeholder
+      ANTHROPIC_MODEL: claude-haiku-4-5
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: lock-*
+          path: spikes
+          merge-multiple: true
+      - name: Detect a changed lock
+        id: changed
+        run: |
+          if git diff --quiet -- spikes/guest-packages.lock spikes/guest-packages-x86_64.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Both guest package locks are current." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- spikes >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Require KVM
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          test -e /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Install prerequisites
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap libseccomp-dev libcap-ng-dev pkg-config
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n  include if exists <local/bwrap>\n}\n' \
+            | sudo tee /etc/apparmor.d/bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+      - name: Build and boot the refreshed image
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          cargo build --release --locked -p keel-cli --bin keel
+          ./target/release/keel setup --build-images
+          export PATH="$HOME/.local/bin:$PATH"
+          keel doctor
+          python3 ci/e2e.py --case doctor --case v8-vm --case refusals \
+            --case credential-sources --case v8-fetch
+          python3 ci/eval.py
+      - name: Open or update the pull request
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          branch=guest-patches
+          {
+            echo "Weekly guest package refresh. The x86_64 image built from these locks"
+            echo "booted under KVM and passed the model-free end-to-end cases and the"
+            echo "adversarial evaluation in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo
+            echo "The aarch64 image is not booted here; run the Mac end-to-end cases before merging."
+            echo
+            echo '```'
+            python3 ci/guest_advisories.py || true
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add spikes/guest-packages.lock spikes/guest-packages-x86_64.lock
+          git commit -m "guest: refresh the guest package locks"
+          git push --force origin "$branch"
+          if gh pr view "$branch" --json state -q .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit "$branch" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --head "$branch" --base main \
+              --title "guest: refresh the guest package locks" \
+              --body-file "$RUNNER_TEMP/body.md"
+          fi

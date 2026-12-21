@@ -1,0 +1,34 @@
+{
+  "release": "v0.1.1",
+  "note": "What this release's own `keel audit verify` reported for each chain, and the hashes its `keel policy accept` wrote. The current build must report the same.",
+  "chains": {
+    "v8-vm": {
+      "records": 8,
+      "sealed": true
+    },
+    "claude-reply": {
+      "records": 44,
+      "sealed": true
+    },
+    "interrupted": {
+      "records": 42,
+      "sealed": false
+    },
+    "persistent-stop": {
+      "records": 43,
+      "sealed": true
+    },
+    "workspace-own": {
+      "records": 51,
+      "sealed": true
+    },
+    "credential-sources": {
+      "records": 8,
+      "sealed": true
+    }
+  },
+  "policy": {
+    "hash": "6dd47402e090f6f78a72150bad9a07ffb6bda62239b0320c170a668e78fbd004",
+    "bundle_hash": "9faa8ec1d2b1cbc62d3dae2c25567fbaa9f7bed4ab89f9efeeaf599f639b0c10"
+  }
+}

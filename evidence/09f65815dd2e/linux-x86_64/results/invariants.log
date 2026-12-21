@@ -1,0 +1,21 @@
+I1: keel-kernel: 6349/6349 LOC
+I1: keel-policy: 888/888 LOC
+I1: keel-provenance: 2472/2472 LOC
+I1: keel-audit: 1488/1488 LOC
+I1: keel-secrets: 4215/4215 LOC
+I1: keel-input: 5450/5450 LOC
+I1: trusted total: 20862/30000 first-party LOC (ratchets sum to 20862; tokei)
+I2: every trusted crate root forbids unsafe code
+I3: trusted crates do not depend on untrusted crates
+I4: trusted direct dependencies match the per-crate allowlist
+I4: no runtime-loading markers in trusted first-party code
+I5: Stamped has private fields and a compile-fail construction test
+I6: only the offline compiler carries policy oracles; no untrusted live decision path
+I7: credential and signing-key types are opaque, non-serializable, and zeroized
+I8: startup-validated channels require exactly one declared gate class
+I9: only keel-input owns operator stdin; the renderer rejects tty inheritance
+I10: policy bundles require matching caller, manifest, and content hashes
+I11: every protected kernel state is rejected before policy and gate evaluation
+I12: production Git invocations use hardened, non-interactive configuration
+I13: the broker's audit wrapper forwards every audit record
+Phase 1 invariants I1-I13: PASS

@@ -33,7 +33,9 @@ read-only hosts. Use it only when the policy names the registry or says the sess
 ecosystem's dependencies. \
 push:ref:refs/heads/PATTERN limits pushes to branches matching PATTERN (a trailing * matches any \
 suffix) and is the only way to admit a default-branch push. pr:target:BRANCH limits pull \
-requests to that base branch and requires pr:create. workspace:public declares that the \
+requests to that base branch and requires pr:create. pr:draft lets a draft pull request open \
+with no prompt when this run pushed its branch with no prompt; it requires pr:create and a \
+pr:target branch. workspace:public declares that the \
 repository's committed content is public, so Keel does not treat it as confidential. \
 github:read-private-issues permits authenticated reads of individual issues only in the exact \
 GitHub repository; it does not imply PR creation or push authority. \
@@ -50,11 +52,14 @@ const MAX_ARTIFACT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RULES: usize = 64;
 const MAX_TOOLS: usize = 64;
 const SCHEMA: &str = include_str!("../../../trusted/keel-policy/policy/default/schema.cedarschema");
+const RELEASED_SCHEMAS: &str =
+    include_str!("../../../trusted/keel-policy/policy/released-schemas.sha256");
 const DEFAULT_POLICIES: &str =
     include_str!("../../../trusted/keel-policy/policy/default/policies.cedar");
 
 /// Model- or parser-proposed policy interpretation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyTranslation {
     /// Optional exact GitHub repository in `owner/name` form.
     pub repository: Option<String>,
@@ -130,7 +135,7 @@ impl RuleAction {
 
 /// One state predicate supported by both generated Cedar and the Rego oracle.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum RuleCondition {
     /// Match every action of the rule's action class.
     Always,
@@ -171,6 +176,7 @@ pub enum RuleCondition {
 
 /// One generated stateful policy rule.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleSpec {
     /// Stable lowercase rule identifier.
     pub id: String,
@@ -198,7 +204,7 @@ pub enum ToolArgumentRole {
 
 /// Location of one annotated command argument.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ToolArgumentSelector {
     /// Zero-based argument index.
     Index {
@@ -214,6 +220,7 @@ pub enum ToolArgumentSelector {
 
 /// One reviewed argument annotation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolArgument {
     /// How the argument is located.
     pub selector: ToolArgumentSelector,
@@ -223,6 +230,7 @@ pub struct ToolArgument {
 
 /// Reviewed annotations for one exact executable name.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolAnnotation {
     /// Exact executable basename.
     pub program: String,
@@ -232,6 +240,7 @@ pub struct ToolAnnotation {
 
 /// Facts used by generated differential scenarios.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScenarioFacts {
     floor: u8,
     writes_last_60s: u32,
@@ -264,6 +273,7 @@ impl Default for ScenarioFacts {
 
 /// One generated scenario evaluated by Cedar and Rego.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct VerificationScenario {
     /// Stable scenario name.
     pub name: String,
@@ -278,6 +288,7 @@ pub struct VerificationScenario {
 /// Reproducible verification evidence stored with an artifact.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[allow(clippy::struct_excessive_bools)]
+#[serde(deny_unknown_fields)]
 pub struct VerificationReport {
     /// Number of scenarios checked.
     pub scenarios: usize,
@@ -295,6 +306,7 @@ pub struct VerificationReport {
 
 /// Content-hashed natural-language policy and generated runtime bundle.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyArtifact {
     format: String,
     status: ArtifactStatus,
@@ -347,6 +359,49 @@ impl PolicyArtifact {
         };
         artifact.rehash()?;
         Ok(artifact)
+    }
+
+    /// A new draft of this policy with `grants` added, `addition` appended to
+    /// its source, and every rule, tool annotation, and earlier grant kept.
+    /// The draft has its own hash, so it needs its own acceptance.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid grant or a policy that no longer
+    /// compiles and verifies.
+    pub fn with_added_grants(
+        &self,
+        grants: &[String],
+        addition: &str,
+        created_at_ms: u64,
+    ) -> Result<Self, CompileError> {
+        self.with_changed_grants(grants, &[], addition, created_at_ms)
+    }
+
+    /// A new draft with `add` granted and `remove` taken out, and `addition`
+    /// appended to the source text to say why. Every rule is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the changed translation does not compile.
+    pub fn with_changed_grants(
+        &self,
+        add: &[String],
+        remove: &[String],
+        addition: &str,
+        created_at_ms: u64,
+    ) -> Result<Self, CompileError> {
+        let mut translation = self.translation.clone();
+        translation.grants.retain(|grant| !remove.contains(grant));
+        translation.grants.extend(add.iter().cloned());
+        let source = format!("{}\n\n{}", self.source.trim_end(), addition.trim());
+        Self::draft(&source, translation, created_at_ms)
+    }
+
+    /// The runtime capabilities this policy grants, sorted.
+    #[must_use]
+    pub fn grants(&self) -> &[String] {
+        &self.translation.grants
     }
 
     /// Loads and verifies an artifact from JSON.
@@ -555,7 +610,7 @@ impl PolicyArtifact {
     }
 
     fn verify(&self) -> Result<(), CompileError> {
-        if self.format != FORMAT || self.schema != SCHEMA {
+        if self.format != FORMAT || !is_released_schema(&self.schema) {
             return Err(CompileError::new("unsupported policy format or schema"));
         }
         validate_source(&self.source)?;
@@ -745,9 +800,7 @@ fn validate_translation(translation: &mut PolicyTranslation) -> Result<(), Compi
         .transpose()?;
     let mut grants = BTreeSet::new();
     for grant in &translation.grants {
-        for grant in crate::expand_registry_grant(grant)? {
-            grants.insert(normalize_capability(&grant)?);
-        }
+        grants.extend(crate::policy_grants(grant)?);
     }
     translation.grants = grants.into_iter().collect();
     let mut ids = BTreeSet::new();
@@ -832,22 +885,12 @@ fn validate_translation(translation: &mut PolicyTranslation) -> Result<(), Compi
             .blockers
             .push("policy contains no supported grants or rules".to_owned());
     }
-    let needs_repository = translation.grants.iter().any(|grant| {
-        matches!(
-            grant.as_str(),
-            "push:branch" | "pr:create" | "github:read-private-issues"
-        ) || grant.starts_with("push:ref:")
-            || grant.starts_with("pr:target:")
-    });
-    if translation
-        .grants
+    let parsed = crate::parsed_grants(&translation.grants);
+    let needs_repository = parsed
         .iter()
-        .any(|grant| grant.starts_with("pr:target:"))
-        && !translation.grants.iter().any(|grant| grant == "pr:create")
-    {
-        translation
-            .blockers
-            .push("pr:target narrows pr:create and requires it".to_owned());
+        .any(keel_provenance::grant::Grant::needs_repository);
+    if let Err(error) = keel_provenance::grant::validate_set(&parsed) {
+        translation.blockers.push(error);
     }
     if needs_repository && translation.repository.is_none() {
         translation.blockers.push(
@@ -874,38 +917,6 @@ fn normalize_repository(value: &str) -> Result<String, CompileError> {
         ));
     }
     Ok(value.to_ascii_lowercase())
-}
-
-fn normalize_capability(value: &str) -> Result<String, CompileError> {
-    if let Some(scope) = crate::scoped_grant(value) {
-        return scope;
-    }
-    let value = value.trim().to_ascii_lowercase();
-    if matches!(
-        value.as_str(),
-        "push:branch"
-            | "pr:create"
-            | "github:read-private-issues"
-            | "deny:force-push"
-            | "isolation:v8-sandboxed"
-            | "workspace:public"
-    ) {
-        return Ok(value);
-    }
-    let host = value
-        .strip_prefix("egress:")
-        .ok_or_else(|| CompileError::new(format!("unsupported grant `{value}`")))?;
-    if host.len() > 253
-        || host.parse::<std::net::IpAddr>().is_ok()
-        || host.contains('*')
-        || !host.contains('.')
-        || host.split('.').any(|label| !valid_name(label, 63))
-    {
-        return Err(CompileError::new(format!(
-            "egress grant requires an exact DNS host, got `{host}`"
-        )));
-    }
-    Ok(value)
 }
 
 fn normalize_id(value: &str) -> Result<String, CompileError> {
@@ -1336,6 +1347,23 @@ fn artifact_hash(artifact: &PolicyArtifact) -> Result<String, CompileError> {
     Ok(hash_framed(HASH_DOMAIN, &[&bytes]))
 }
 
+/// Whether a release shipped this schema text. An artifact keeps the text it
+/// was accepted under; its rules are regenerated and checked under the
+/// current schema, which only grows (PLAN D119).
+fn is_released_schema(schema: &str) -> bool {
+    let hash = digest(&SHA256, schema.as_bytes()).as_ref().iter().fold(
+        String::new(),
+        |mut output, byte| {
+            let _ = write!(output, "{byte:02x}");
+            output
+        },
+    );
+    RELEASED_SCHEMAS
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .any(|listed| listed == hash)
+}
+
 fn bundle_hash(schema: &str, policies: &str) -> String {
     hash_framed(
         BUNDLE_HASH_DOMAIN,
@@ -1404,7 +1432,7 @@ fn translation_schema() -> String {
         "properties": {
             "repository": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "grants": {"type": "array", "items": {"anyOf": [
-                {"enum": ["push:branch", "pr:create", "github:read-private-issues", "deny:force-push", "isolation:v8-sandboxed", "workspace:public"]},
+                {"enum": ["push:branch", "pr:create", "pr:draft", "github:read-private-issues", "deny:force-push", "isolation:v8-sandboxed", "workspace:public"]},
                 {"type": "string", "pattern": "^egress:[A-Za-z0-9._-]+$"},
                 {"type": "string", "pattern": "^registry:[a-z]+$"},
                 {"type": "string", "pattern": "^(push:ref:refs/heads/|pr:target:)[A-Za-z0-9._/-]+\\*?$"}
@@ -1521,6 +1549,41 @@ mod tests {
     }
 
     #[test]
+    fn added_grants_keep_the_policy_and_need_a_new_acceptance() {
+        let mut accepted =
+            PolicyArtifact::draft("A complete test policy.", translation(), 10).unwrap();
+        accepted.accept(20).unwrap();
+        let extended = accepted
+            .with_added_grants(
+                &["registry:pypi".to_owned(), "egress:api.osv.dev".to_owned()],
+                "Allow PyPI and api.osv.dev.",
+                30,
+            )
+            .unwrap();
+        assert!(!extended.is_accepted().unwrap());
+        assert_ne!(extended.hash(), accepted.hash());
+        assert_eq!(extended.translation.rules, accepted.translation.rules);
+        assert_eq!(extended.translation.tools, accepted.translation.tools);
+        assert_eq!(
+            extended.grants(),
+            [
+                "egress:api.osv.dev",
+                "egress:docs.rs",
+                "egress:files.pythonhosted.org",
+                "egress:pypi.org",
+                "push:branch"
+            ]
+        );
+        assert!(extended.source.starts_with("A complete test policy."));
+        assert!(extended.source.ends_with("\n\nAllow PyPI and api.osv.dev."));
+        assert!(
+            accepted
+                .with_added_grants(&["egress:*".to_owned()], "x", 30)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn a_registry_grant_is_stored_as_its_hosts() {
         let mut source = translation();
         source.grants.push("registry:npm".to_owned());
@@ -1628,6 +1691,46 @@ mod tests {
             .cedar
             .push_str("\npermit(principal, action, resource);");
         assert!(artifact.accept(20).is_err());
+    }
+
+    #[test]
+    fn only_a_schema_a_release_shipped_loads() {
+        assert!(is_released_schema(SCHEMA));
+        let mut artifact =
+            PolicyArtifact::draft("A complete test policy.", translation(), 10).unwrap();
+        artifact.schema = SCHEMA.replace("own_domains: Set<String>,", "");
+        artifact.bundle_hash = bundle_hash(&artifact.schema, &artifact.cedar);
+        artifact.rehash().unwrap();
+        let error = artifact.accept(20).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported policy format or schema")
+        );
+    }
+
+    #[test]
+    fn a_field_this_build_does_not_know_is_refused_not_dropped() {
+        // A newer Keel might add a field that restricts more. Reading the
+        // rest and dropping it would grant more than the operator accepted.
+        let artifact = PolicyArtifact::draft("A complete test policy.", translation(), 10).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "keel-unknown-field-{}-{}.json",
+            std::process::id(),
+            artifact.hash
+        ));
+        artifact.save(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut top = saved.clone();
+        top["deny_hosts"] = serde_json::json!(["docs.rs"]);
+        let mut rule = saved;
+        rule["translation"]["rules"][0]["when"][0]["only_on"] = serde_json::json!("main");
+        for edited in [top, rule] {
+            fs::write(&path, edited.to_string()).unwrap();
+            let error = PolicyArtifact::load(&path).unwrap_err().to_string();
+            assert!(error.contains("unknown field"), "{error}");
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

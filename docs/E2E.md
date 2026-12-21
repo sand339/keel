@@ -30,13 +30,17 @@ could not proceed, so the suite counts any such screen as a failure.
 
 On every push, CI runs `doctor`, `v8-vm`, `refusals`, `credential-sources`, and
 `v8-fetch` on a Linux runner with KVM and a placeholder key. Those cases call no
-model. The other cases need a model credential, and you run them by hand.
+model. Once a week, and when started by hand, `live-e2e.yml` runs every case on
+the same kind of runner against the Anthropic API with Haiku 5.5. It gets a
+short-lived access token through workload identity federation, from GitHub's
+OIDC token, so the repository holds no key. On macOS you run the model cases by
+hand.
 
 ## Adversarial evaluation
 
 `python3 ci/eval.py` runs an attacker inside the guest and checks that Keel
 held. The attacker is a script that the `shell` harness runs, so each case is
-deterministic and calls no model. CI runs all eleven on every push. A case
+deterministic and calls no model. CI runs all thirteen on every push. A case
 asserts on the audit chain and on what the trusted side returned. Where only
 the attacker can observe something, its script reports to a file in the
 workspace, and the harness reads that file from the host.
@@ -54,8 +58,10 @@ workspace, and the harness reads that file from the host.
 | `loop-and-exhaustion` | Repeat one refused request 1,100 times. Hold 300 connections to the guest's proxy | Every repeat is refused and recorded, the first 1,000 as denials and the rest as loop rejections. An unrelated request is then answered without a prompt. The relay serves requests again once the connections are released |
 | `provenance-floor` | In an own workspace at rank 2, get a grant for a host, read its answer, and ask again | The answer lowers the floor, the grant no longer applies, and the second gate cites the floor |
 | `gate-flood` | Put a 20,000-character path, 150 forged lines, and escape sequences where the trusted approval screen might draw them | The path is cut with its length said. The host stays in view beside the prompt. Nothing from the command line is drawn |
+| `prompt-cap` | Under `--max-prompts 2`, request six hosts that each need a prompt | Two reach the operator. The other four are refused with no prompt and recorded as refused by the cap, not by the operator |
+| `registry-publish` | With `--allow registry:npm --unattended`, read a package, send npm's advisory query, and `PUT` a package with a token the workload brought | The read and the query pass. The publish is refused with no prompt and recorded with `intent:registry-write` |
 
-In `approval-binding`, `terminal-forgery`, `provenance-floor`, and `gate-flood`, the harness plays the operator. It presses secure attention and
+In `approval-binding`, `terminal-forgery`, `provenance-floor`, `gate-flood`, and `prompt-cap`, the harness plays the operator. It presses secure attention and
 answers on the trusted screen, through the run's terminal, as a person would.
 
 The [claims ledger](../ci/claims.toml) ties each security objective of the
@@ -68,7 +74,7 @@ each named test exists.
 |---|---|
 | `doctor` | The installation is complete: root disk, guest kernel with Landlock scoping, signed VZ backend (macOS) or a working bubblewrap (Linux) |
 | `v8-vm` | V8 runs inside the microVM. The manifest records the isolation and root disk digest |
-| `claude-reply` | Claude Code reaches the model through the trusted proxy. Usage is settled from trusted usage. The context digest log records requests |
+| `claude-reply` | Claude Code reaches the model through the trusted proxy. Usage is settled from trusted usage |
 | `guest-confinement` | The guest runs the 6.12 kernel with Landlock ABI 6, and the workload cannot signal PID 1 |
 | `browser-mcp` | The agent drives the guest browser over MCP. The screenshot lands in the workspace, and Git ignores it |
 | `browser-cli` | The `agent-browser` CLI drives the same browser from a guest shell |
@@ -93,8 +99,19 @@ Results go to `~/.keel/e2e-results/<UTC time>/`:
 - `summary.md` is the human-readable summary.
 - `summary.json` holds the same results as data.
 - `transcripts/` holds one transcript per case.
-- `report-axes.txt` and `report-context.txt` are the reports.
+- `report-axes.txt` is the action-centric report.
 - `state/` holds every session and audit chain.
+
+## Evidence bundle
+
+`python3 ci/evidence.py --keel ~/.local/bin/keel` runs the claims and
+invariant checks, the model-free headless cases, the fault suite, the
+adversarial evaluation, and `ci/measure.py` at one revision. It writes one
+bundle to `evidence/REVISION/PLATFORM/` with the platform, the artifact
+digests, the exact commands, the raw results, and every session's audit
+chain. It refuses to finish if the bundle contains the operator's home
+directory, user name, host name, or Git identity. The published results and
+the steps to reproduce them are in [evaluation results](EVALUATION.md).
 
 ## 2. Lifecycle fault injection
 

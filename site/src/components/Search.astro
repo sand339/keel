@@ -1,0 +1,47 @@
+---
+// The landing page shows links to the main pages where other pages show the
+// search box.
+import Default from '@astrojs/starlight/components/Search.astro';
+
+const { template } = Astro.locals.starlightRoute.entry.data;
+const links = [
+	{ label: 'Overview', href: '/keel/overview/' },
+	{ label: 'Getting started', href: '/keel/usage/' },
+	{ label: 'Architecture', href: '/keel/architecture/' },
+	{ label: 'Threat model', href: '/keel/threat-model/' },
+	{ label: 'Reference', href: '/keel/reference/' },
+];
+---
+
+{
+	template === 'splash' ? (
+		<nav class="landing-nav" aria-label="Main pages">
+			{links.map(({ label, href }) => <a href={href}>{label}</a>)}
+		</nav>
+	) : (
+		<Default />
+	)
+}
+
+<style>
+	.landing-nav {
+		display: none;
+	}
+	@media (min-width: 50rem) {
+		.landing-nav {
+			display: flex;
+			flex: 1;
+			justify-content: flex-end;
+			gap: 2rem;
+		}
+	}
+	.landing-nav a {
+		color: var(--sl-color-white);
+		font-size: var(--sl-text-sm);
+		text-decoration: none;
+		white-space: nowrap;
+	}
+	.landing-nav a:hover {
+		color: var(--sl-color-text-accent);
+	}
+</style>

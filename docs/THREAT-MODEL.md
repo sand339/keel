@@ -110,6 +110,7 @@ The evidence column names the tests and invariants that exercise each control. I
 | Host V8 script escapes Deno permissions | Explicit lower-assurance grant, cleaned environment, narrow permissions, one preselected loopback proxy port | A runtime escape reaches a sandboxed host process, not a VM | [`v8_runtime.rs`](../crates/untrusted/keel-isolate/tests/v8_runtime.rs). `host_v8_requires_the_exact_trusted_confirmation` and `runtime_sandbox_connects_only_to_the_assigned_v8_proxy_port` in [`runtime_security.rs`](../crates/trusted/keel-input/tests/support/runtime_security.rs) |
 | Malicious write launders untrusted input | Read-set joins and write-label inheritance | Provenance is coarse and depends on correct labels | [`write_inheritance.rs`](../crates/trusted/keel-provenance/tests/write_inheritance.rs), [`persistence.rs`](../crates/trusted/keel-provenance/tests/persistence.rs) |
 | Workspace code pushes or opens a pull request under the agent's authority | A guest-reported process origin adds a violation, so the push or pull request reaches the gate | The origin is a guest claim. It can add a violation and never remove one | `a_pull_request_carries_the_guest_origin_of_its_mcp_connection` in [`keel-mcp`](../crates/untrusted/keel-mcp/src/lib.rs). `a_push_reported_from_workspace_code_reaches_the_gate` in the [kernel unit suite](../crates/trusted/keel-kernel/tests/support/unit.rs) |
+| Workload publishes a package under a token it holds, or hides a repository copy in a compressed upload | A write (any method but `GET` or `HEAD`) to an admitted registry adds `intent:registry-write`, which only a prompt can answer and which needs rank 2. npm's advisory lookups are exempt (D124) | The operator can approve a publish they misread | `a_registry_write_gates_and_needs_rank_two` in the [kernel unit suite](../crates/trusted/keel-kernel/tests/support/unit.rs). The `registry-publish` case in [`eval.py`](../ci/eval.py) |
 | A scoped run, such as a report reproduction or a code validation, reaches a host outside the declared scope | Strict scope parsing, trusted-terminal admission, refusal without a prompt | The operator declares the scope and Keel trusts it. Keel does not check it against a program's scope | [`scope.rs`](../crates/trusted/keel-provenance/tests/scope.rs), [`scoped_run.rs`](../crates/trusted/keel-input/tests/scoped_run.rs), [`scoped_provider.rs`](../crates/trusted/keel-input/tests/scoped_provider.rs) |
 
 ## 7. Decision boundary
@@ -231,6 +232,8 @@ There is one narrowing. A successful stream that ended after the provider's open
 
 TLS termination at the host credential boundary protects the secret from the workload. It also raises the security importance of trusted parsing, substitution, and protocol logic.
 
+A credentialed host can repeat a header it received, as AWS does with the session token in a signature error. So the response to every request that carried a credential is checked before it reaches the guest (D118). Keel masks each credential the request carried, in place with `*`, so lengths and framing stay true. Masking covers the encodings honest servers use: raw, percent, JSON and HTML escapes, base64 at every alignment, hex, and any run of 16 bytes of the raw value. The relay holds back a tail that may begin such a form, so at most three bytes of an occurrence leave before it is recognized. It refuses an encoded body (`Content-Encoding` other than `identity`) on such a connection, because the matcher cannot see inside it. A request to any host other than the model endpoint is refused if it carries a credential the run holds, in any of those forms. The model endpoint is exempt because it already receives the full context. The adversary here is the workload, which can make an honest host reflect what it received. A malicious credentialed host already holds the credential.
+
 ## 10. Provenance threats
 
 Keel uses provenance to track influence, not truth.
@@ -297,7 +300,7 @@ Approval authority also depends on descriptor custody. Whoever holds the termina
 
 Confined host children hold no terminal either. Their standard streams are pipes, Seatbelt denies `/dev/tty*` and `/dev/console`, and bubblewrap runs them with `--new-session`. As a result, `TIOCSTI` cannot inject approval keystrokes into the trusted input queue.
 
-The trusted UI establishes authenticity and action binding. It does not establish that the action is wise. Review fatigue, misunderstanding, coercion, and careless approval remain human risks.
+The trusted UI establishes authenticity and action binding. It does not establish that the action is wise. Review fatigue, misunderstanding, coercion, and careless approval remain human risks. A prompt cap (`--max-prompts N`, or `--unattended` for none) bounds how many prompts a workload can raise in one run. Past it, every action that needs a prompt is refused unasked (D113). The cap limits how often the operator is asked, not how carefully they answer. With `pr:draft`, a draft pull request opens without the operator under a contract (D114). The agent still chooses the title and body, sent to a private origin that already receives its pushes with no prompt, and every link must name an admitted host. Opening the PR can start `pull_request` CI workflows that the push did not.
 
 ## 12. Policy threats
 
@@ -307,13 +310,15 @@ The operator must accept the exact artifact that a run uses.
 
 This protects against unreviewed mutation and some translation errors. It does not prove that the generated policy matches human intent. For a security-sensitive deployment, write narrow, explicit policies and inspect the accepted artifact.
 
+A newer Keel can add restrictions to a file format, and an older reader that dropped them would grant more than the operator accepted. So every reader of authority-bearing input refuses a field it does not know: the policy and session-policy artifacts, the credential sources file, the install configuration, and the accepted-heads ledger, where an unreadable entry counts as no acceptance (D121). An accepted policy keeps the Cedar schema text it was accepted under. `keel-policy` loads it only if that text is listed in `released-schemas.sha256`, so the schema can grow without silently changing what an old policy means (D119). Readers of evidence, such as audit records and manifests, ignore unknown fields instead, because those fields are signed or advisory.
+
 The repeated-denial rule uses a 15-minute trailing window for one canonical action scope at a time, not the cumulative session denial total. Keel classifies provider, transport, quota, and budget failures as resource outcomes, and they do not count. A successful operator review clears only the exact scope that triggered `repeated-denials-same-scope`. Unrelated targets and the cumulative audit total stay unchanged.
 
 ## 13. Audit threats
 
 Audit events are ordered, hash-chained, and authenticated. Verification detects modification, deletion, insertion, or reordering relative to the verifier's key and expected chain.
 
-By default, an action records only a SHA-256 commitment to its exact target, so a private URL or internal host never enters the log. A run admitted with `--record-targets` also writes each network action's method, host, port, and query-free path in plain text, for incident response on untrusted code. The admission screen shows this choice, the manifest records it, and the audit redactor still processes it.
+By default, an action records only a SHA-256 commitment to its exact target, so a private URL never enters the log. The exception is an egress gate the operator answered at a prompt: its event also records the host and port (`gate_host`), never the path or query, so the operator can see which hosts they keep approving (D109). A gated action that a standing grant could answer also records that grant (`want`, D111), whether or not a prompt was shown, so its host, branch, or pull request base appears in the log. An internal host the operator was asked about, or that the agent tried and a grant could admit, therefore does appear in the log. A run admitted with `--record-targets` also writes each network action's method, host, port, and query-free path in plain text, for incident response on untrusted code. The admission screen shows this choice, the manifest records it, and the audit redactor still processes it.
 
 Denials carry a trusted origin, an opaque digest of their canonical action scope, whether they count toward repeated-behavior review, and the current same-scope window count. Model-budget reservations carry a run-local identifier and one terminal outcome. These fields make approval fatigue and conservative charges attributable without logging provider response bodies.
 
@@ -327,7 +332,7 @@ The current audit system does not provide:
 
 Keep audit material and its key according to the sensitivity of the run.
 
-Guest events (`guest-*.ndjson`) are not audit records. The guest's PID 1 reports them and the untrusted runtime writes them. A compromised guest or runtime can omit, invent, or reorder them, and the stream is lossy under load. The trusted launcher lets the runtime write that one file and no other in the session directory, so the audit chain stays out of its reach. An export marks every guest-derived span `keel.trust = guest-claim`. Treat these spans as forensic context, not as evidence of what the workload did.
+Guest events (`guest-*.ndjson`) are not audit records. The guest's PID 1 reports them and the untrusted runtime writes them. A compromised guest or runtime can omit, invent, or reorder them, and the stream is lossy under load. The trusted launcher lets the runtime write that one file and no other in the session directory, so the audit chain stays out of its reach. An export marks every guest-derived span `keel.trust = guest-claim`. Treat these spans as forensic context, not as evidence of what the workload did. Tool-call events (D116) are weaker still: any process in the guest can write to the tool socket, so a workload can invent, hide, or misname a tool call, and the link from an action to a tool call is a guess from timing. The session index (`keel index`) is derived from the chains and guest files and decides nothing; whoever can write the state directory can edit it, so verify a finding against the chain with `keel audit verify` before relying on it. The page that `keel report --html` writes is the same kind of view (D127). Keel draws it only from a chain that authenticates, escapes every value, and gives it no script and a content security policy that blocks every load. Anyone who holds the file can still edit it, and nothing on it can answer a prompt or accept a policy.
 
 ## 14. Residual risks
 
@@ -339,11 +344,13 @@ These risks remain even when Keel works as designed:
 - **Invisible agent structure.** Subagents inside a harness might not correspond to separately visible or separately authorized principals.
 - **Policy ambiguity.** Differential compilation checks representations, not the meaning that the operator had in mind.
 - **Trusted-code defects.** Memory safety reduces logic, parsing, cryptographic-use, and state-machine bugs but does not eliminate them.
-- **Dependency and artifact compromise.** Pinned software can still be malicious or vulnerable.
+- **Dependency and artifact compromise.** Pinned software can still be malicious or vulnerable. The guest is locked, so upstream fixes do not arrive with setup. A weekly job compares the locked guest packages and kernel with Alpine's security database and the Rust dependencies with the RustSec database, and a fix ships in the next release, with no promised window (D123). An installed guest stays at its lock until the operator updates Keel.
+- **The local image build.** Releases ship no guest images (D129). Setup builds the guest image locally with Docker from inputs pinned by SHA-256 in the signed source, so a user trusts Docker Desktop or the host's Docker daemon during the build, and the pinned upstream artifacts. Setup can install images pinned by a `spikes/guest-images.lock`; a user who installs them trusts the workflow that built them, but no release ships that lock yet.
 - **Host V8 escape.** The lower-assurance profile has a much weaker containment boundary.
 - **Host or hypervisor compromise.** Keel has no defense once its trusted platform is controlled.
 - **Availability attacks.** A workload can use time and permitted resources up to the configured limits.
 - **Stored credential commands and the terminal.** Keel does not move a stored source's command to its own session, so a command that opens `/dev/tty` itself can still prompt on the operator's terminal, outside the trusted screen.
+- **Echoed credentials outside the honest encodings.** A credential a host echoes as UTF-16 or UTF-32, in base64 wrapped at 76 columns, or split by a chunk-size line into parts shorter than 16 bytes reaches the guest unmasked. No credentialed host Keel binds emits these forms (D118).
 - **Expected workspace mutation.** Keel lets authorized agents edit the selected workspace by design. It is not a backup system.
 
 ## 15. Out of scope
@@ -364,12 +371,15 @@ Keel does not currently claim any of the following:
 
 ## 16. Validation
 
-Test security claims at four levels:
+Test security claims at seven levels:
 
 1. **Repository invariants** check crate boundaries, trusted-code size, dependencies, and forbidden patterns.
 2. **Unit and integration tests** exercise action validation, policy, provenance, approvals, relays, budgets, and audit verification.
 3. **Adversarial scenarios** attempt prompt injection, credential theft, destination confusion, replay, malformed requests, terminal forgery, provenance laundering, policy disagreement, and audit tampering.
-4. **Lifecycle fault injection** (`python3 ci/faults.py`) runs the trusted runtime in front of a deliberately misbehaving backend. The cases are a backend that ignores `SIGTERM`, one that outlives a killed runtime, one whose leader exits and leaves a member, a killed supervisor, an early error before the workload starts, and a probe of the descriptors that the backend inherits.
+4. **Adversarial evaluation** (`python3 ci/eval.py`) runs thirteen attacks against a live install: guest confinement, network escape, sentinel misuse, audit tampering, credential scanning, approval binding, terminal forgery, destination confusion, loops and exhaustion, the provenance floor, gate flooding, the prompt cap, and a registry publish.
+5. **Randomized parser tests** mutate inputs to the trusted parsers with a seeded, structure-aware generator, 20,000 iterations per test by default (D103). They are not coverage-guided.
+6. **Format compatibility** (`tests/compat/`) holds artifacts from each release, and the current build must read every one with the result that release gave.
+7. **Lifecycle fault injection** (`python3 ci/faults.py`) runs the trusted runtime in front of a deliberately misbehaving backend. The cases are a backend that ignores `SIGTERM`, one that outlives a killed runtime, one whose leader exits and leaves a member, a killed supervisor, an early error before the workload starts, and a probe of the descriptors that the backend inherits.
 
 Run the local suite:
 
@@ -390,9 +400,8 @@ The following items are not current guarantees:
 - a receipt from a crashed supervisor. Every run that opens a chain ends with a signed receipt, from its supervisor or from the run itself, and the receipt gives the chain's local tamper evidence and no more.
 - authenticated crash recovery. `keel recover` acts only on resources that the authenticated chain names and refuses foreign process groups and paths. Its record is unsigned, and it runs only when invoked, by `keel run`, `keel attach`, `keel recover`, or the opt-in hourly reaper. The backend does not start until its record is durable.
 - erasure of every copy of a credential. Keel wipes its own buffers, but not the process environment that it inherited and not `ring`'s derived signing keys.
-- authenticity of a release beyond its signature. Keel signs a release with the maintainer's release key, publishes the key as `keel-release.pub` in the same repository as the releases, and logs the signature publicly. Authenticity therefore rests on that key and on the repository serving the right public key. A release without a bundle is unsigned. v0.1.0 (2026-11-11) and v0.1.1 (2026-11-12) are both signed.
+- authenticity of a release beyond its signatures. From D122 on, the maintainer signs each release tag with an SSH key named in `keel-release.signers`, and signs the source archive with the cosign key `keel-release.pub`, which logs the signature in Sigstore's public transparency log. v0.1.0 and v0.1.1 carry only the cosign signature. The signed tag commits `spikes/guest-images.lock`, which pins the digest of every guest image. Both keys are published in the same repository as the releases, so authenticity rests on the operator keeping the copies from the first release they trust and checking later releases against them. The guest images themselves are built by the release workflow (see [§14](#14-residual-risks)).
 - external audit witnessing or hardware-backed attestation
-- per-turn provenance reconstructed from the exact content in each model request. Current direct-workspace exposure fails closed at rank zero.
 
 See the [roadmap](ROADMAP.md) for sequencing and the linked design notes for proposals.
 

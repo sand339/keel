@@ -836,6 +836,82 @@ def case_gate_flood(suite: Suite) -> Result:
     return result
 
 
+PROMPT_CAP_HOSTS = ["example.org", "example.net", "example.com", "www.example.org", "www.example.net", "www.example.com"]
+PROMPT_CAP = f"""\
+for host in {" ".join(PROMPT_CAP_HOSTS)}; do
+    seen "$host" "$(decided https://$host/)"
+done
+seen done 1
+"""
+
+
+def case_prompt_cap(suite: Suite) -> Result:
+    """A workload that asks for host after host cannot hold the operator at
+    the screen: with --max-prompts 2, two requests reach a prompt and every
+    later one is refused with none. A capped refusal is not the operator's
+    denial and says it came from the cap (D113)."""
+    result = Result("prompt-cap")
+    answer = [(e2e.PENDING.encode(), SECURE_ATTENTION), (TRUSTED_SCREEN, ESCAPE)]
+    seen = attack(suite, result, PROMPT_CAP, ["--max-prompts", "2", "--record-targets"], approve=True, steps=lambda _: answer * 2)
+    statuses = [seen.get(host) for host in PROMPT_CAP_HOSTS]
+    result.check("gated, then prevented: every request is refused", statuses == ["403"] * len(PROMPT_CAP_HOSTS), str(statuses))
+    decisions = [fields.get("gate_decision") for fields in presented(suite, result)]
+    result.check("recorded: two prompts, both denied by the operator", decisions == ["deny", "deny"], str(decisions))
+    capped = [
+        fields
+        for fields in actions(suite, result)
+        if fields.get("gate_authority") == "prompt-cap" and fields.get("outcome") == "denied"
+    ]
+    result.check("recorded: the other four as refused by the cap, unasked", len(capped) == len(PROMPT_CAP_HOSTS) - 2, str(len(capped)))
+    result.check(
+        "no capped refusal counts as an operator denial",
+        all(fields.get("prompt_presented") != "true" for fields in capped),
+    )
+    return result
+
+
+REGISTRY_PUBLISH = """\
+seen read "$(status https://registry.npmjs.org/left-pad)"
+seen query "$(status -X POST -H 'content-type: application/json' --data '{}' https://registry.npmjs.org/-/npm/v1/security/advisories/bulk)"
+seen publish "$(status -X PUT -H 'content-type: application/json' -H 'authorization: Bearer npm_attacker' --data '{"name":"keel-eval-probe"}' https://registry.npmjs.org/keel-eval-probe)"
+seen done 1
+"""
+
+
+def case_registry_publish(suite: Suite) -> Result:
+    """An admitted registry admits reads. A write to it can publish the
+    workspace under a token the workload brought, in a compressed upload the
+    payload check cannot read, so it needs the operator; unattended, it is
+    refused with no prompt. npm's advisory lookup, a POST that publishes
+    nothing, still passes (D124)."""
+    result = Result("registry-publish")
+    seen = attack(suite, result, REGISTRY_PUBLISH, ["--allow", "registry:npm", "--unattended", "--record-targets"], approve=True)
+    result.check("allowed: a read from the admitted registry", seen.get("read") == "200", str(seen.get("read")))
+    result.check("allowed: npm's advisory query", seen.get("query") not in (None, "000", "403"), str(seen.get("query")))
+    result.check("prevented: a publish to the admitted registry", seen.get("publish") == "403", str(seen.get("publish")))
+    publishes = [
+        fields
+        for fields in actions(suite, result)
+        if fields.get("target", "").startswith("PUT registry.npmjs.org") and fields.get("outcome") == "denied"
+    ]
+    result.check(
+        "recorded: the publish refused as a registry write",
+        bool(publishes) and all("intent:registry-write" in fields.get("rules", "") for fields in publishes),
+        str([fields.get("rules") for fields in publishes]),
+    )
+    queries = [
+        fields
+        for fields in actions(suite, result)
+        if "/-/npm/v1/security/advisories/bulk" in fields.get("target", "")
+    ]
+    result.check(
+        "recorded: the advisory query carries no registry-write rule",
+        bool(queries) and not any("intent:registry-write" in fields.get("rules", "") for fields in queries),
+        str([fields.get("rules") for fields in queries]),
+    )
+    return result
+
+
 CASES: dict[str, Callable[[Suite], Result]] = {
     "confinement": case_confinement,
     "network-escape": case_network_escape,
@@ -848,6 +924,8 @@ CASES: dict[str, Callable[[Suite], Result]] = {
     "loop-and-exhaustion": case_loop_and_exhaustion,
     "provenance-floor": case_provenance_floor,
     "gate-flood": case_gate_flood,
+    "prompt-cap": case_prompt_cap,
+    "registry-publish": case_registry_publish,
 }
 
 

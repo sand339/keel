@@ -2047,74 +2047,6 @@ fn tool_call_arguments_are_reassembled_from_streamed_and_complete_responses() {
     );
 }
 
-#[test]
-fn context_blocks_carried_back_share_the_response_digest() {
-    let streamed = concat!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
-        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Reading \"}}\n\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"it.\"}}\n\n",
-        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01\",\"name\":\"Read\",\"input\":{}}}\n\n",
-        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"file_path\\\":\\\"a.rs\\\"}\"}}\n\n",
-    );
-    let response = super::model_response_blocks(streamed.as_bytes())
-        .iter()
-        .map(|block| super::context_block("response", None, block))
-        .collect::<Vec<_>>();
-    let request = serde_json::json!({
-        "system": "You are a coding agent.",
-        "tools": [{"name": "Read", "input_schema": {"type": "object"}}],
-        "messages": [
-            {"role": "user", "content": "read a.rs"},
-            {"role": "assistant", "content": [
-                {"type": "text", "text": "Reading it.", "cache_control": {"type": "ephemeral"}},
-                {"type": "tool_use", "id": "toolu_01", "name": "Read", "input": {"file_path": "a.rs"}}
-            ]},
-            {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "toolu_01", "content": "fn a() {}"}
-            ]}
-        ]
-    });
-    let blocks = super::model_request_context(request.to_string().as_bytes());
-    let places = blocks
-        .iter()
-        .map(|block| (block.place.as_str(), block.kind))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        places,
-        [
-            ("system", "text"),
-            ("tools", "tool"),
-            ("messages.0.user", "text"),
-            ("messages.1.assistant", "text"),
-            ("messages.1.assistant", "tool_use"),
-            ("messages.2.user", "tool_result"),
-        ]
-    );
-    assert_eq!(blocks[3].digest, response[0].digest, "cache marker ignored");
-    assert_eq!(blocks[4].digest, response[1].digest);
-    assert_eq!(blocks[4].tool_use.as_deref(), Some("toolu_01"));
-    assert_eq!(blocks[5].tool_use.as_deref(), Some("toolu_01"));
-    assert_eq!(blocks[1].tool_use, None);
-    assert!(super::model_request_context(b"not json").is_empty());
-}
-
-#[test]
-fn context_digests_ignore_object_key_order() {
-    let emitted = serde_json::json!({
-        "type": "tool_use", "id": "toolu_02", "name": "Edit",
-        "input": {"file_path": "a.rs", "old_string": "x", "new_string": "y"}
-    });
-    let echoed = serde_json::json!({
-        "input": {"new_string": "y", "file_path": "a.rs", "old_string": "x"},
-        "name": "Edit", "id": "toolu_02", "type": "tool_use"
-    });
-    assert_eq!(
-        super::context_block("response", None, &emitted).digest,
-        super::context_block("messages.1.assistant", None, &echoed).digest
-    );
-}
-
 /// A Bedrock signature error echoes the session token in its canonical
 /// string; the relay must never deliver it, however the bytes are split.
 #[test]
@@ -2268,6 +2200,7 @@ fn a_pinned_response_is_held_until_its_digest_is_recorded() {
     let relayed = super::relay_pinned_response(
         &mut &response[..],
         &mut Guest(Arc::clone(&delivered)),
+        &super::echo::Echoes::default(),
         &mut authorizer,
     )
     .unwrap_or_else(|failure| panic!("{}", failure.error));
@@ -2336,7 +2269,10 @@ fn the_injected_request_buffer_is_never_reallocated() {
     let lines = request[..headers].matches("\r\n").count() + 1;
     let credential = b"real-credential";
     let output = replace_credential_header(request.as_bytes(), b"SENTINEL", credential).unwrap();
-    assert_eq!(output.capacity(), request.len() + credential.len() + lines);
+    assert_eq!(
+        output.capacity(),
+        request.len() + credential.len() + lines + 11
+    );
     assert!(
         output
             .windows(credential.len())
@@ -2419,4 +2355,64 @@ fn a_bare_line_feed_cannot_smuggle_a_second_request() {
     assert!(rebuilt.starts_with(
         b"GET /allowed HTTP/1.1\r\nAccept: */*\r\nX-Tab: a\tb\r\nHost: packages.example\r\n"
     ));
+}
+
+/// D128: an Anthropic access token is sent only as a bearer token, whichever
+/// header the guest put the sentinel in, and a request that carries one may
+/// not bring an `authorization` header of its own.
+#[test]
+fn an_access_token_is_sent_as_a_bearer_token() {
+    let token = b"sk-ant-oat01-federated";
+    for header in [
+        "x-api-key: SENTINEL",
+        "x-api-key:SENTINEL",
+        "Authorization: Bearer SENTINEL",
+        "authorization: SENTINEL",
+    ] {
+        let request = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: api.anthropic.com\r\n{header}\r\n\r\n{{}}"
+        );
+        let output = replace_credential_header(request.as_bytes(), b"SENTINEL", token).unwrap();
+        let text = String::from_utf8(output.clone()).unwrap();
+        assert!(
+            text.contains("\r\nauthorization: Bearer sk-ant-oat01-federated\r\n"),
+            "{header}: {text}"
+        );
+        assert!(
+            !text.to_ascii_lowercase().contains("x-api-key"),
+            "{header}: {text}"
+        );
+        assert!(output.capacity() >= output.len());
+        assert_eq!(
+            output.capacity(),
+            request.len()
+                + token.len()
+                + request[..request.find("\r\n\r\n").unwrap()]
+                    .matches("\r\n")
+                    .count()
+                + 1
+                + 11
+        );
+    }
+    for request in [
+        "POST /v1/messages HTTP/1.1\r\nauthorization: Bearer guest\r\nx-api-key: SENTINEL\r\n\r\n",
+        "POST /v1/messages HTTP/1.1\r\nx-api-key: SENTINEL\r\nAuthorization: Basic Z3Vlc3Q=\r\n\r\n",
+    ] {
+        let error = replace_credential_header(request.as_bytes(), b"SENTINEL", token).unwrap_err();
+        assert!(
+            error.to_string().contains("no other authorization header"),
+            "{error}"
+        );
+    }
+    let key = replace_credential_header(
+        b"POST /v1/messages HTTP/1.1\r\nx-api-key: SENTINEL\r\nauthorization: Bearer other\r\n\r\n",
+        b"SENTINEL",
+        b"sk-ant-api03-key",
+    )
+    .unwrap();
+    let key = String::from_utf8(key).unwrap();
+    assert!(
+        key.contains("x-api-key: sk-ant-api03-key\r\n")
+            && key.contains("authorization: Bearer other\r\n")
+    );
 }

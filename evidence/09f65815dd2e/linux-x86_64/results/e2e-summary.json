@@ -1,0 +1,387 @@
+{
+  "results": [
+    {
+      "name": "doctor",
+      "status": "PASS",
+      "seconds": 0.0,
+      "sessions": [],
+      "note": "",
+      "checks": [
+        {
+          "label": "doctor exits 0",
+          "passed": true,
+          "detail": "exit 0"
+        },
+        {
+          "label": "doctor reports 'guest root disk'",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "doctor reports 'supports Landlock scoping'",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "doctor reports 'bubblewrap can create'",
+          "passed": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "name": "v8-vm",
+      "status": "PASS",
+      "seconds": 3.2,
+      "sessions": [
+        "run-1797742835012-59482"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "finished before the timeout",
+          "passed": true,
+          "detail": "exit 0"
+        },
+        {
+          "label": "no approval was raised",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "no admission screen was raised",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "output contains 'E2E-V8-OK'",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "run-1797742835012-59482 recorded an admission manifest",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "run-1797742835012-59482 presented no operator prompt",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "run-1797742835012-59482 ends with a verified receipt",
+          "passed": true,
+          "detail": "session: run-1797742835012-59482\nstate: closed\naudit: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742835012-59482/audit-59485-18f2dd9566cd5bba-0.ndjson\nadmitted: v8 on - via anthropic, kernel 6.12.120-0-virt, policy none, manifest 99a9b96a2fc3\nteardown: verified after exited\nreceipt: verified after exited\nrecovery: none\nphase: shutdown at 1797742838133\nnot fully enforced: none\nboundaries:\n  audit-chain: active: signed hash chain with terminal seal\n  capability-intent: active: capabilities=0 []\n  channel-registry: active: egress=egress external=external git=git operator=operator\n  egress-allowlist: active: hosts=1 [api.anthropic.com]\n  model-budget: active: tokens=20000000\n  network-floor: active: link-local, loopback, and private ranges before policy\n  operator-gate: active: authority=operator\n  protected-state: active: policy,audit,attestation,provenance,budget\n  provenance: active: floor: rank shortfall escalates\n  task-admission: active: no extra task authority requested\n  tls-termination: active: per-request method and path authorization\n  workspace-git-control-files: active: unchanged since admission"
+        },
+        {
+          "label": "manifest names the vm-v8 isolation",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "manifest records the root disk digest",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "the run booted private image copies, removed at teardown",
+          "passed": true,
+          "detail": "['ok: /tmp/keel-images-59485-0']"
+        },
+        {
+          "label": "run-1797742835012-59482 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 8 audit records"
+        }
+      ]
+    },
+    {
+      "name": "refusals",
+      "status": "PASS",
+      "seconds": 0.2,
+      "sessions": [],
+      "note": "",
+      "checks": [
+        {
+          "label": "unknown profile: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "unknown profile: names the reason",
+          "passed": true,
+          "detail": "profile"
+        },
+        {
+          "label": "malformed scope: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "malformed scope: names the reason",
+          "passed": true,
+          "detail": "scope"
+        },
+        {
+          "label": "retired triage name: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "retired triage name: names the reason",
+          "passed": true,
+          "detail": "--profile scoped"
+        },
+        {
+          "label": "scoped run with an unapproved provider: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "scoped run with an unapproved provider: names the reason",
+          "passed": true,
+          "detail": "approved model providers"
+        },
+        {
+          "label": "zero memory: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "zero memory: names the reason",
+          "passed": true,
+          "detail": "--memory"
+        },
+        {
+          "label": "unknown auth: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "unknown auth: names the reason",
+          "passed": true,
+          "detail": "--auth"
+        },
+        {
+          "label": "no refused run reached admission",
+          "passed": true,
+          "detail": ""
+        }
+      ]
+    },
+    {
+      "name": "credential-sources",
+      "status": "PASS",
+      "seconds": 9.3,
+      "sessions": [
+        "run-1797742838389-59594",
+        "run-1797742841383-59699",
+        "run-1797742844555-59811"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "keel init records the source in a private file",
+          "passed": true,
+          "detail": "Wrote /tmp/kev-20261220T050031Z/e2e/sources/sources.json\nNext: keel doctor\n"
+        },
+        {
+          "label": "finished before the timeout",
+          "passed": true,
+          "detail": "exit 0"
+        },
+        {
+          "label": "no approval was raised",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "no admission screen was raised",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "output contains 'E2E-V8-OK'",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "run-1797742838389-59594 recorded an admission manifest",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "run-1797742838389-59594 presented no operator prompt",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "run-1797742838389-59594 ends with a verified receipt",
+          "passed": true,
+          "detail": "session: run-1797742838389-59594\nstate: closed\naudit: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742838389-59594/audit-59597-18f2dd96314f38f5-0.ndjson\nadmitted: v8 on claude-haiku-4-5 via anthropic, kernel 6.12.120-0-virt, policy none, manifest 2178c11643fd\nteardown: verified after exited\nreceipt: verified after exited\nrecovery: none\nphase: shutdown at 1797742841290\nnot fully enforced: none\nboundaries:\n  audit-chain: active: signed hash chain with terminal seal\n  capability-intent: active: capabilities=0 []\n  channel-registry: active: egress=egress external=external git=git operator=operator\n  egress-allowlist: active: hosts=1 [api.anthropic.com]\n  model-budget: active: tokens=20000000\n  network-floor: active: link-local, loopback, and private ranges before policy\n  operator-gate: active: authority=operator\n  protected-state: active: policy,audit,attestation,provenance,budget\n  provenance: active: floor: rank shortfall escalates\n  task-admission: active: no extra task authority requested\n  tls-termination: active: per-request method and path authorization\n  workspace-git-control-files: active: unchanged since admission"
+        },
+        {
+          "label": "manifest names the stored source",
+          "passed": true,
+          "detail": "[\"model credential: command `printf '%s-%s' e2e placeholder`\"]"
+        },
+        {
+          "label": "the stored credential is bound to the model host",
+          "passed": true,
+          "detail": "['POST api.anthropic.com/v1/messages']"
+        },
+        {
+          "label": "doctor lists the stored source by kind",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "group-writable file: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "group-writable file: names the reason",
+          "passed": true,
+          "detail": "not writable by group or others"
+        },
+        {
+          "label": "group-writable file: nothing ran",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "file inside the workspace: refused",
+          "passed": true,
+          "detail": "exit 1"
+        },
+        {
+          "label": "file inside the workspace: names the reason",
+          "passed": true,
+          "detail": "inside the workspace"
+        },
+        {
+          "label": "file inside the workspace: nothing ran",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "no refused run reached admission",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "a second keel init adds the GitHub source and keeps the first",
+          "passed": true,
+          "detail": "Wrote /tmp/kev-20261220T050031Z/e2e/sources/sources.json\nNext: keel doctor\n"
+        },
+        {
+          "label": "https origin: the run completed",
+          "passed": true,
+          "detail": "audit: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742841383-59699/audit-59702-18f2dd96f0ce38d0-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742841383-59699/audit-59702-18f2dd96f0ce38d0-0.key\n\nScript done on 2026-12-20 05:00:44+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "https origin: admission shows 'Git credential scope, from origin: github.com/keel-e2e/Example.git'",
+          "passed": true,
+          "detail": "Script started on 2026-12-20 05:00:41+00:00 [COMMAND=\"~/.local/bin/keel run --allow push:branch --isolation vm-v8 --model claude-haiku-4-5 v8 hello.mjs\" <not executed on terminal>]\nKEEL TASK ADMISSION\n\nRequested authority:\n  push:branch\n  egress:api.anthropic.com\n  model-budget: token ceiling=20000000\n  model credential: command `printf '%s-%s' e2e placeholder`\n  GitHub credential: command `printf '%s-%s' e2e token`\n  Git credential scope, from origin: github.com/keel-e2e/Example.git\n\nType APPROVE to admit this task: APPROVE\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n KEEL             Ctrl-A: /new /tab"
+        },
+        {
+          "label": "https origin: the manifest binds ['GET,POST github.com/keel-e2e/Example.git']",
+          "passed": true,
+          "detail": "['GET,POST github.com/keel-e2e/Example.git']"
+        },
+        {
+          "label": "https origin: the GitHub source is named only when it is used",
+          "passed": true,
+          "detail": "[\"model credential: command `printf '%s-%s' e2e placeholder`\", \"GitHub credential: command `printf '%s-%s' e2e token`\"]"
+        },
+        {
+          "label": "ssh origin: the run completed",
+          "passed": true,
+          "detail": "audit: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742844555-59811/audit-59814-18f2dd97aca4a31f-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742844555-59811/audit-59814-18f2dd97aca4a31f-0.key\n\nScript done on 2026-12-20 05:00:47+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "ssh origin: admission shows 'Git credential: none; origin `git@github.com:keel-e2e/example.git` is not'",
+          "passed": true,
+          "detail": "Script started on 2026-12-20 05:00:44+00:00 [COMMAND=\"~/.local/bin/keel run --allow push:branch --isolation vm-v8 --model claude-haiku-4-5 v8 hello.mjs\" <not executed on terminal>]\nKEEL TASK ADMISSION\n\nRequested authority:\n  push:branch\n  egress:api.anthropic.com\n  model-budget: token ceiling=20000000\n  model credential: command `printf '%s-%s' e2e placeholder`\n  Git credential: none; origin `git@github.com:keel-e2e/example.git` is not https://github.com/OWNER/REPO; to push, set KEEL_GIT_AUTHORIZATION, KEEL_GIT_CREDENTIAL_HOST, and KEEL_GIT_CREDENTIAL_PATH\n\nType APPROVE to admit thi"
+        },
+        {
+          "label": "ssh origin: the manifest binds no Git credential",
+          "passed": true,
+          "detail": "[]"
+        },
+        {
+          "label": "ssh origin: the GitHub source is named only when it is used",
+          "passed": true,
+          "detail": "[\"model credential: command `printf '%s-%s' e2e placeholder`\"]"
+        },
+        {
+          "label": "run-1797742838389-59594 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 8 audit records"
+        },
+        {
+          "label": "run-1797742841383-59699 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 8 audit records"
+        },
+        {
+          "label": "run-1797742844555-59811 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 8 audit records"
+        }
+      ]
+    },
+    {
+      "name": "v8-fetch",
+      "status": "PASS",
+      "seconds": 3.4,
+      "sessions": [
+        "run-1797742847679-59922"
+      ],
+      "note": "",
+      "checks": [
+        {
+          "label": "the run completed",
+          "passed": true,
+          "detail": "exit 0"
+        },
+        {
+          "label": "no approval was raised for the admitted host",
+          "passed": true,
+          "detail": ""
+        },
+        {
+          "label": "https://example.com/ answered through the proxy",
+          "passed": true,
+          "detail": "-lift E2E-FETCH https://example.com/ 200 true\nE2E-FETCH http://example.com/ 200 true\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n KEEL             Ctrl-A: /new /tab /close /resume /detach /approve /floor-lift [exited]\u0018Keel audit: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742847679-59922/audit-59925-18f2dd9865897b8f-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742847679-59922/audit-59925-18f2dd9865897b8f-0.key\n\nScript done on 2026-12-20 05:00:51+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "http://example.com/ answered through the proxy",
+          "passed": true,
+          "detail": "-lift E2E-FETCH https://example.com/ 200 true\nE2E-FETCH http://example.com/ 200 true\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n KEEL             Ctrl-A: /new /tab /close /resume /detach /approve /floor-lift [exited]\u0018Keel audit: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742847679-59922/audit-59925-18f2dd9865897b8f-0.ndjson\nKeel audit key: /tmp/kev-20261220T050031Z/e2e/state/sessions/run-1797742847679-59922/audit-59925-18f2dd9865897b8f-0.key\n\nScript done on 2026-12-20 05:00:51+00:00 [COMMAND_EXIT_CODE=\"0\"]\n"
+        },
+        {
+          "label": "both requests were authorized by method and path",
+          "passed": true,
+          "detail": "['CONNECT example.com:443', 'GET example.com:443/', 'HTTP example.com:80', 'GET example.com:80/']"
+        },
+        {
+          "label": "run-1797742847679-59922 audit verifies (VERIFIED AND SEALED)",
+          "passed": true,
+          "detail": "VERIFIED AND SEALED \u2014 18 audit records"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "run-1797742835012-59482": "VERIFIED AND SEALED \u2014 8 audit records",
+    "run-1797742838389-59594": "VERIFIED AND SEALED \u2014 8 audit records",
+    "run-1797742841383-59699": "VERIFIED AND SEALED \u2014 8 audit records",
+    "run-1797742844555-59811": "VERIFIED AND SEALED \u2014 8 audit records",
+    "run-1797742847679-59922": "VERIFIED AND SEALED \u2014 18 audit records"
+  },
+  "reports": {
+    "--axes": "Action-centric comparison (sealed, authenticated audit only)\n\nrun-1797742847679-59922\n  admitted: v8 on - via anthropic, kernel 6.12.120-0-virt, policy none, manifest f9be43f52d96\n  teardown: verified after exited\n  effects judged:          2\n  prompts today:           0\n  action-centric prompts:  0  (0 avoided, 0 added)\n  action-centric denials:  0\n  payload flow:            clean 2\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n\nAll 1 sessions\n  effects judged:          2\n  prompts today:           0\n  action-centric prompts:  0  (0 avoided, 0 added)\n  action-centric denials:  0\n  payload flow:            clean 2\n  floor at start:          0 (exposed workspace) 1\n  floor at end:            0 1\n"
+  }
+}

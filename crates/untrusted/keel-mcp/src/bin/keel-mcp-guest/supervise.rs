@@ -238,11 +238,11 @@ pub fn attribute(local_port: u16, peer_port: u16) -> Origin {
 }
 
 /// Keel's tmux server has one pane of its own, the first it starts, whose
-/// root runs `/run/keel/launch` and then execs the harness. A pane the
-/// workload opens through the server, with `tmux new-window` for example,
+/// root runs `/run/keel/launch` and starts the harness as its child. A pane
+/// the workload opens through the server, with `tmux new-window` for example,
 /// starts later, and would otherwise hide where its commands came from
-/// (KSR-044). Exec keeps a process id and start time, so they identify the
-/// pane where argv cannot.
+/// (KSR-044). The pane root's process id and start time identify the pane
+/// where argv cannot.
 fn started_through_tmux(chain: &[Process]) -> bool {
     started_through_tmux_with(chain, first_child)
 }
@@ -446,12 +446,13 @@ mod tests {
             )
         };
         let git = || process(30, "/usr/bin/git", &["git", "push"]);
-        // The harness's pane root exec'd away from `/run/keel/launch`.
-        let harness = process(11, "/usr/bin/node", &["claude"]);
+        // The pane root runs `/run/keel/launch`; the harness is its child.
+        let launch = process(11, "/bin/sh", &["/bin/sh", "/run/keel/launch"]);
+        let harness = process(12, "/usr/bin/node", &["claude"]);
         let laundered = process(20, "/bin/sh", &["sh", "-c", "git push"]);
         let first = |server| (server == 10).then_some(11);
         assert!(!super::started_through_tmux_with(
-            &[git(), harness, server()],
+            &[git(), harness, launch, server()],
             first
         ));
         assert!(super::started_through_tmux_with(

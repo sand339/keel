@@ -2737,6 +2737,7 @@ mod tests {
                     base: "main".to_owned(),
                     title: "Keel Phase 1 acceptance".to_owned(),
                     body: "Exercises the mediated pull-request path.".to_owned(),
+                    draft: false,
                 },
                 |_| Ok("https://github.example/owner/repo/pull/1".to_owned()),
             ))

@@ -1,15 +1,22 @@
 #![doc = "Untrusted command-line launcher for Keel."]
 
+mod guest_images;
 mod setup;
 
 pub mod export;
+pub mod html;
+pub mod index;
 pub mod init;
 pub mod sources;
 use keel_audit::{AuditRecord, RunKey, TeardownReceipt, read_verified_file, read_verified_prefix};
 use keel_compile::{PolicyArtifact, SessionPolicyArtifact};
+use keel_provenance::{
+    grant::Grant,
+    reason::{Tier, tier},
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     env,
     error::Error,
     ffi::{OsStr, OsString},
@@ -22,8 +29,8 @@ use std::{
 };
 
 pub use setup::{
-    DoctorReport, apply_runtime_config, configured_input_runtime, doctor, install, install_reaper,
-    remove_reaper,
+    DoctorReport, apply_runtime_config, configured_input_runtime, doctor, image_inputs, install,
+    install_reaper, remove_reaper,
 };
 
 /// Identifies this crate as outside the trusted computing base.
@@ -62,12 +69,14 @@ const fn default_model_token_budget() -> u64 {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum Command {
-    /// Download, build, and install the local Keel runtime, or install an
-    /// unpacked release.
+    /// Build and install the local Keel runtime from the source checkout.
     Setup {
-        /// An unpacked release to install instead of building from source.
-        prebuilt: Option<PathBuf>,
+        /// Build the guest images locally even when the release lock applies.
+        build_images: bool,
     },
+    /// Print the digest of the guest image's inputs, as the release lock
+    /// records it.
+    ImageInputs,
     /// Install or remove the hourly crash-recovery job.
     Reaper {
         /// Install it, or remove it.
@@ -138,10 +147,37 @@ pub enum Command {
         /// Session identifiers; empty means every session with an audit chain.
         sessions: Vec<String>,
     },
-    /// Summarize the per-turn context digest log, per session.
-    ReportContext {
+    /// Write sessions' authenticated chains as one self-contained HTML page.
+    ReportHtml {
+        /// Session identifiers.
+        sessions: Vec<String>,
+        /// File to write; standard output when absent.
+        out: Option<PathBuf>,
+    },
+    /// Name the egress hosts the operator approved at every prompt.
+    ReportApprovals {
         /// Session identifiers; empty means every session with an audit chain.
         sessions: Vec<String>,
+        /// Write the suggested grants as a policy draft here.
+        draft: Option<PathBuf>,
+        /// Extend this existing policy instead of starting a new one.
+        extend: Option<PathBuf>,
+        /// Leave the extended policy's stale grants out of the draft.
+        drop_stale: bool,
+    },
+    /// Name which grants of an accepted policy the sessions used.
+    ReportGrants {
+        /// The accepted policy.
+        policy: PathBuf,
+        /// Session identifiers; empty means every session with an audit chain.
+        sessions: Vec<String>,
+    },
+    /// Rebuild the session index (PLAN D116).
+    Index,
+    /// Run one read-only SQL statement against the session index.
+    Query {
+        /// The statement.
+        sql: String,
     },
     /// Export sessions as OpenTelemetry traces.
     Export {
@@ -381,6 +417,9 @@ pub struct RunRequest {
     /// Write network targets to the audit log in plain text (admitted).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub record_targets: bool,
+    /// At most this many prompts, then refusals; `Some(0)` is unattended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_prompts: Option<u32>,
     /// Share the workspace read-only under a tmpfs overlay, so guest writes
     /// never reach the host (detonation of untrusted code).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -500,16 +539,21 @@ pub fn parse_args(arguments: impl IntoIterator<Item = OsString>) -> Result<Comma
         return Ok(Command::Help);
     };
     match command {
-        "setup" if arguments.len() == 1 => Ok(Command::Setup { prebuilt: None }),
+        "setup" if arguments.len() == 1 => Ok(Command::Setup {
+            build_images: false,
+        }),
+        "setup" if arguments.len() == 2 && arguments[1] == "--build-images" => {
+            Ok(Command::Setup { build_images: true })
+        }
+        "setup" if arguments.len() == 2 && arguments[1] == "--image-inputs" => {
+            Ok(Command::ImageInputs)
+        }
         "setup" if arguments.len() == 2 && arguments[1] == "--install-reaper" => {
             Ok(Command::Reaper { install: true })
         }
         "setup" if arguments.len() == 2 && arguments[1] == "--remove-reaper" => {
             Ok(Command::Reaper { install: false })
         }
-        "setup" if arguments.len() == 3 && arguments[1] == "--prebuilt" => Ok(Command::Setup {
-            prebuilt: Some(PathBuf::from(&arguments[2])),
-        }),
         "doctor" if arguments.len() == 1 => Ok(Command::Doctor),
         "init" => init::parse(&arguments[1..]).map(Command::Init),
         "run" | "mux" if requests_help(&arguments[1..]) => Ok(Command::Help),
@@ -533,6 +577,12 @@ pub fn parse_args(arguments: impl IntoIterator<Item = OsString>) -> Result<Comma
         "audit" => parse_audit(&arguments[1..]),
         "report" => parse_report(&arguments[1..]),
         "export" => parse_export(&arguments[1..]),
+        "index" if arguments.len() == 1 => Ok(Command::Index),
+        "query" if arguments.len() == 2 => Ok(Command::Query {
+            sql: utf8(&arguments[1], "query")?,
+        }),
+        "index" => Err(CliError::new("usage: keel index")),
+        "query" => Err(CliError::new("usage: keel query SQL")),
         "floor" => parse_floor(&arguments[1..]),
         "help" | "-h" | "--help" => Ok(Command::Help),
         unknown => Err(CliError::new(format!("unknown command: {unknown}"))),
@@ -585,9 +635,126 @@ fn parse_mux(arguments: &[OsString]) -> Result<RunRequest, CliError> {
     Ok(request)
 }
 
+fn parse_report_approvals(arguments: &[OsString]) -> Result<Command, CliError> {
+    let (mut sessions, mut draft, mut extend) = (Vec::new(), None, None);
+    let mut drop_stale = false;
+    let mut index = 0;
+    while index < arguments.len() {
+        let value = arguments[index]
+            .to_str()
+            .ok_or_else(|| CliError::new("report arguments must be UTF-8"))?;
+        match value {
+            "--draft-policy" | "--policy" => {
+                let path = PathBuf::from(next_utf8(arguments, &mut index, value)?);
+                let slot = if value == "--policy" {
+                    &mut extend
+                } else {
+                    &mut draft
+                };
+                if slot.replace(path).is_some() {
+                    return Err(CliError::new(format!("{value} may be supplied only once")));
+                }
+            }
+            "--drop-stale" => drop_stale = true,
+            session => {
+                validate_session_id(session)?;
+                sessions.push(session.to_owned());
+            }
+        }
+        index += 1;
+    }
+    if drop_stale && extend.is_none() {
+        return Err(CliError::new(
+            "--drop-stale needs --policy EXISTING, whose stale grants it leaves out",
+        ));
+    }
+    if extend.is_some() && draft.is_none() {
+        return Err(CliError::new(
+            "--policy names the policy to extend; add --draft-policy OUT for the new draft",
+        ));
+    }
+    if let (Some(draft), Some(extend)) = (&draft, &extend)
+        && (draft == extend
+            || fs::canonicalize(draft)
+                .ok()
+                .is_some_and(|draft| fs::canonicalize(extend).is_ok_and(|extend| extend == draft)))
+    {
+        return Err(CliError::new(
+            "--draft-policy must differ from --policy: the draft needs its own acceptance, \
+             and the accepted policy stays in force until then",
+        ));
+    }
+    Ok(Command::ReportApprovals {
+        sessions,
+        draft,
+        extend,
+        drop_stale,
+    })
+}
+
+fn parse_report_grants(arguments: &[OsString]) -> Result<Command, CliError> {
+    let (mut sessions, mut policy) = (Vec::new(), None);
+    let mut index = 0;
+    while index < arguments.len() {
+        let value = arguments[index]
+            .to_str()
+            .ok_or_else(|| CliError::new("report arguments must be UTF-8"))?;
+        if value == "--policy" {
+            let path = PathBuf::from(next_utf8(arguments, &mut index, value)?);
+            if policy.replace(path).is_some() {
+                return Err(CliError::new("--policy may be supplied only once"));
+            }
+        } else {
+            validate_session_id(value)?;
+            sessions.push(value.to_owned());
+        }
+        index += 1;
+    }
+    let policy =
+        policy.ok_or_else(|| CliError::new("keel report --grants needs --policy POLICY.json"))?;
+    Ok(Command::ReportGrants { policy, sessions })
+}
+
+fn parse_report_html(arguments: &[OsString]) -> Result<Command, CliError> {
+    let usage = || CliError::new("usage: keel report --html SESSION [SESSION ...] [--out FILE]");
+    let (mut sessions, mut out) = (Vec::new(), None);
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = utf8(&arguments[index], "report argument")?;
+        match argument.as_str() {
+            "--out" => {
+                index += 1;
+                let value = arguments.get(index).ok_or_else(usage)?;
+                if out.replace(PathBuf::from(value)).is_some() {
+                    return Err(CliError::new("--out may be supplied only once"));
+                }
+            }
+            option if option.starts_with('-') => return Err(usage()),
+            session => {
+                validate_session_id(session)?;
+                sessions.push(session.to_owned());
+            }
+        }
+        index += 1;
+    }
+    if sessions.is_empty() {
+        return Err(usage());
+    }
+    Ok(Command::ReportHtml { sessions, out })
+}
+
 fn parse_report(arguments: &[OsString]) -> Result<Command, CliError> {
     let flag = arguments.first().and_then(|argument| argument.to_str());
-    if matches!(flag, Some("--axes" | "--context")) {
+    if flag == Some("--approvals") {
+        return parse_report_approvals(&arguments[1..]);
+    }
+    if flag == Some("--grants") {
+        return parse_report_grants(&arguments[1..]);
+    }
+    if flag == Some("--html") {
+        return parse_report_html(&arguments[1..]);
+    }
+    if flag == Some("--axes") {
         let sessions = arguments[1..]
             .iter()
             .map(|session| {
@@ -598,11 +765,7 @@ fn parse_report(arguments: &[OsString]) -> Result<Command, CliError> {
                 Ok(session.to_owned())
             })
             .collect::<Result<_, CliError>>()?;
-        return Ok(if flag == Some("--axes") {
-            Command::ReportAxes { sessions }
-        } else {
-            Command::ReportContext { sessions }
-        });
+        return Ok(Command::ReportAxes { sessions });
     }
     if arguments.len() < 2 || !arguments.len().is_multiple_of(2) {
         return Err(CliError::new(
@@ -634,6 +797,7 @@ fn parse_run_with_default(
     let mut isolation = IsolationMode::Vm;
     let mut reuse_connections = false;
     let mut record_targets = false;
+    let mut max_prompts = None;
     let mut ephemeral_workspace = false;
     let mut schemas = None;
     let mut cpus = DEFAULT_VM_CPUS;
@@ -665,7 +829,7 @@ fn parse_run_with_default(
                 "--allow" => {
                     let capability = next_utf8(arguments, &mut index, "--allow")?;
                     validate_label(&capability, "capability")?;
-                    allow.extend(expand_registry(capability)?);
+                    allow.extend(expand_registry(&capability)?);
                 }
                 "--policy" => {
                     if policy.is_some() {
@@ -681,6 +845,24 @@ fn parse_run_with_default(
                 }
                 "--reuse-connections" => reuse_connections = true,
                 "--record-targets" => record_targets = true,
+                "--max-prompts" | "--unattended" => {
+                    if max_prompts.is_some() {
+                        return Err(CliError::new(
+                            "give one of --max-prompts and --unattended, once",
+                        ));
+                    }
+                    max_prompts = Some(if value == "--unattended" {
+                        0
+                    } else {
+                        next_utf8(arguments, &mut index, "--max-prompts")?
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|limit| *limit <= 10_000)
+                            .ok_or_else(|| {
+                                CliError::new("--max-prompts must be a number from 0 to 10000")
+                            })?
+                    });
+                }
                 "--schemas" => {
                     schemas = Some(PathBuf::from(next_utf8(
                         arguments,
@@ -757,6 +939,7 @@ fn parse_run_with_default(
         provenance,
         reuse_connections,
         record_targets,
+        max_prompts,
         ephemeral_workspace,
         cpus,
         memory_gib,
@@ -1303,26 +1486,15 @@ const REGISTRY_TRIGGERS: &[(&str, &[&str])] = &[
     ("hex", &["mix.exs", "mix.lock"]),
 ];
 
-/// Expands `registry:NAME` into the registry's `egress:HOST` capabilities.
-/// Any other capability passes through unchanged.
-fn expand_registry(capability: String) -> Result<Vec<String>, CliError> {
-    let Some(name) = capability.strip_prefix("registry:") else {
-        return Ok(vec![capability]);
-    };
-    let entry = keel_provenance::registry::registry(name).ok_or_else(|| {
-        let known: Vec<&str> = keel_provenance::registry::REGISTRIES
-            .iter()
-            .map(|entry| entry.name)
-            .collect();
-        CliError::new(format!(
-            "unknown registry `{name}`; known: {}",
-            known.join(", ")
-        ))
-    })?;
-    Ok(entry
-        .hosts
+/// Parses one `--allow` value into the normal text of the grants it stands
+/// for: a registry is its `egress:HOST` grants, and every other grant is
+/// itself. The trusted runtime parses the same grants again.
+fn expand_registry(capability: &str) -> Result<Vec<String>, CliError> {
+    Ok(keel_provenance::grant::Grant::parse(capability)
+        .map_err(CliError::new)?
+        .expand()
         .iter()
-        .map(|host| format!("egress:{host}"))
+        .map(keel_provenance::grant::Grant::render)
         .collect())
 }
 
@@ -1482,6 +1654,12 @@ pub fn select_mux_launch(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(CliError::new(error.to_string())),
     };
+    // On Linux the runtime creates the result before the launcher starts, so
+    // an empty file means the operator left without choosing.
+    if metadata.len() == 0 {
+        let _ = fs::remove_file(&result);
+        return Ok(None);
+    }
     let bytes = match fs::read(&result) {
         Ok(bytes) => bytes,
         Err(error) => return Err(CliError::new(error.to_string())),
@@ -1642,6 +1820,74 @@ fn github_origin(workspace: &Path) -> Result<String, CliError> {
         ));
     }
     Ok(origin)
+}
+
+/// What an anonymous read of a GitHub repository shows about it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Visibility {
+    Public,
+    /// Private, or absent: GitHub asks for credentials either way.
+    Private,
+    Unknown,
+}
+
+/// Reads the repository's branch list with no credential. GitHub answers
+/// for a public repository and asks for a username otherwise.
+fn github_visibility(repository: &str) -> Visibility {
+    let output = keel_provenance::trusted_git_command()
+        .args([
+            "-c",
+            "credential.helper=",
+            "-c",
+            "http.lowSpeedLimit=1000",
+            "-c",
+            "http.lowSpeedTime=15",
+            "ls-remote",
+            "--heads",
+        ])
+        .arg(format!("https://github.com/{repository}"))
+        // Not the workspace: its `.git/config` could rewrite the URL.
+        .current_dir("/")
+        .stdout(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => Visibility::Public,
+        Ok(output)
+            if String::from_utf8_lossy(&output.stderr).contains("could not read Username") =>
+        {
+            Visibility::Private
+        }
+        _ => Visibility::Unknown,
+    }
+}
+
+/// Keeps `pr:draft` only for a private GitHub origin: a draft PR on a public
+/// repository is visible to everyone, so there it keeps its prompt (D114).
+/// Returns the notice to print when it drops the grant.
+pub fn restrict_pr_draft(request: &mut RunRequest, workspace: &Path) -> Option<String> {
+    restrict_pr_draft_with(request, workspace, github_visibility)
+}
+
+fn restrict_pr_draft_with(
+    request: &mut RunRequest,
+    workspace: &Path,
+    visibility: impl FnOnce(&str) -> Visibility,
+) -> Option<String> {
+    if !request.allow.iter().any(|grant| grant == "pr:draft") {
+        return None;
+    }
+    let reason = match github_origin(workspace) {
+        Err(error) => error.to_string(),
+        Ok(repository) => match visibility(&repository) {
+            Visibility::Private => return None,
+            Visibility::Public => format!("{repository} is public"),
+            Visibility::Unknown => format!("Keel could not tell whether {repository} is private"),
+        },
+    };
+    request.allow.retain(|grant| grant != "pr:draft");
+    Some(format!(
+        "pr:draft dropped: {reason}, so every pull request keeps its prompt.\n"
+    ))
 }
 
 /// Tells the trusted process which credential shape this run chose.
@@ -2046,7 +2292,7 @@ fn manifest_group(records: &[AuditRecord]) -> String {
         .iter()
         .find(|record| record.payload.event == "kernel.run-admitted")
         .and_then(|record| record.payload.fields.get("manifest"))
-        .and_then(|manifest| serde_json::from_str::<serde_json::Value>(manifest).ok());
+        .and_then(|manifest| crate::readable_manifest(manifest));
     let Some(manifest) = manifest else {
         return "no admission manifest".to_owned();
     };
@@ -2275,13 +2521,21 @@ fn receipt_summary(
     Ok(Some((ok, line)))
 }
 
+/// The admission manifest a chain records, if this build reads its format.
+/// One without a version, as v0.1.x wrote, is version 1; a newer one is
+/// left unread rather than misread.
+pub(crate) fn readable_manifest(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .filter(|manifest| manifest.get("version").is_none_or(|version| version == 1))
+}
+
 /// One line describing a chain's admission manifest, if it records one.
 fn manifest_summary(records: &[AuditRecord]) -> Option<String> {
     let record = records
         .iter()
         .find(|record| record.payload.event == "kernel.run-admitted")?;
-    let manifest =
-        serde_json::from_str::<serde_json::Value>(record.payload.fields.get("manifest")?).ok()?;
+    let manifest = readable_manifest(record.payload.fields.get("manifest")?)?;
     let text = |value: &serde_json::Value| value.as_str().unwrap_or("-").to_owned();
     let short = |value: Option<&str>| {
         value.map_or("none".to_owned(), |hash| hash.chars().take(12).collect())
@@ -2587,7 +2841,7 @@ impl AxesSummary {
             .iter()
             .find(|record| record.payload.event == "kernel.run-admitted")
             .and_then(|record| record.payload.fields.get("manifest"))
-            .and_then(|manifest| serde_json::from_str::<serde_json::Value>(manifest).ok())
+            .and_then(|manifest| crate::readable_manifest(manifest))
             .and_then(|manifest| manifest["workspace"]["declared_rank"].as_u64());
         let start = declared.map_or_else(
             || "0 (exposed workspace)".to_owned(),
@@ -2805,9 +3059,10 @@ impl AxesSummary {
 }
 
 /// Compares, per session, the prompts Keel presented with what the
-/// action-centric rules would have done, using only sealed, authenticated
-/// audit chains. Shadow verdicts make no decision; this is how to judge
-/// whether they should.
+/// action-centric rules (intent and payload verdicts) would have done, using
+/// only sealed, authenticated audit chains. Every verdict now decides (PLAN
+/// D124), so on a current session the two agree; a difference shows an older
+/// session or a rule that drifted.
 ///
 /// # Errors
 ///
@@ -2816,9 +3071,7 @@ impl AxesSummary {
 pub fn axes_report(sessions: &[String]) -> Result<String, CliError> {
     use std::fmt::Write as _;
     let (sessions, skipped) = sealed_sessions(sessions)?;
-    let mut output = String::from(
-        "Action-centric comparison (shadow verdicts; sealed, authenticated audit only)\n",
-    );
+    let mut output = String::from("Action-centric comparison (sealed, authenticated audit only)\n");
     let mut total = AxesSummary::default();
     let mut groups = BTreeMap::<String, (usize, AxesSummary)>::new();
     let mut judged = 0_usize;
@@ -2875,6 +3128,621 @@ pub fn axes_report(sessions: &[String]) -> Result<String, CliError> {
     Ok(output)
 }
 
+/// What the operator answered at the prompts that one set of grants would
+/// have removed.
+#[derive(Default)]
+pub(crate) struct GrantAnswers {
+    pub(crate) sessions: BTreeSet<String>,
+    pub(crate) approved: usize,
+    pub(crate) denied: usize,
+    /// Approvals given after the agent had read untrusted content.
+    pub(crate) below_floor: usize,
+}
+
+/// Every answered prompt in the sessions, sorted by what could remove it.
+#[derive(Default)]
+pub(crate) struct Answers {
+    /// Keyed by the grants that would have admitted the action.
+    pub(crate) grants: BTreeMap<Vec<String>, GrantAnswers>,
+    /// Prompts no grant answers, and how often each prompt-only reason
+    /// appeared on them.
+    pub(crate) prompt_only: usize,
+    pub(crate) prompt_only_reasons: BTreeMap<String, usize>,
+    /// Egress prompts recorded before Keel named the host.
+    pub(crate) unnamed: usize,
+}
+
+/// Sessions with an approval and no denial that make a grant worth adding.
+pub(crate) const APPROVAL_SESSIONS: usize = 2;
+
+/// Agents name a fresh branch each run, so a pushed branch below a `/` is
+/// counted, and suggested, as its prefix: `agent/fix` as `agent/*`.
+fn generalized(grant: &str) -> String {
+    match grant.strip_prefix("push:ref:refs/heads/") {
+        Some(branch) if !branch.ends_with('*') => branch.rsplit_once('/').map_or_else(
+            || grant.to_owned(),
+            |(prefix, _)| format!("push:ref:refs/heads/{prefix}/*"),
+        ),
+        _ => grant.to_owned(),
+    }
+}
+
+/// The grants that would have admitted one answered action: its `want`
+/// (D111) or, for an egress record written before `want` existed, the host
+/// that `gate_host` names when every reason is standing or derived.
+fn wanted(fields: &BTreeMap<String, String>, rules: &[String]) -> Vec<String> {
+    if let Some(want) = fields.get("want") {
+        return serde_json::from_str(want).unwrap_or_default();
+    }
+    let answerable = rules.iter().any(|rule| tier(rule) == Tier::Standing)
+        && rules
+            .iter()
+            .all(|rule| matches!(tier(rule), Tier::Standing | Tier::Derived));
+    let host = fields.get("gate_host").filter(|_| answerable).map(|host| {
+        host.rsplit_once(':')
+            .map_or(host.as_str(), |(host, _)| host)
+    });
+    host.and_then(|host| Grant::parse(&format!("egress:{host}")).ok())
+        .map(|grant| vec![grant.render()])
+        .unwrap_or_default()
+}
+
+/// Counts each answered prompt once per action.
+fn answers(sessions: &[SealedSession]) -> Answers {
+    let mut answers = Answers::default();
+    for (session, records) in sessions {
+        let mut seen = BTreeSet::new();
+        for record in records {
+            let fields = &record.payload.fields;
+            let field = |name: &str| fields.get(name).map(String::as_str);
+            if record.payload.event != "kernel.action" || field("prompt_presented") != Some("true")
+            {
+                continue;
+            }
+            let Some(action_id) = record.payload.action_id else {
+                continue;
+            };
+            if !seen.insert(action_id) {
+                continue;
+            }
+            let rules = field("rules")
+                .and_then(|rules| serde_json::from_str::<Vec<String>>(rules).ok())
+                .unwrap_or_default();
+            let want = wanted(fields, &rules);
+            if want.is_empty() {
+                if field("action_class") == Some("egress") && !fields.contains_key("gate_host") {
+                    answers.unnamed += 1;
+                    continue;
+                }
+                answers.prompt_only += 1;
+                for rule in rules.iter().filter(|rule| tier(rule) == Tier::PromptOnly) {
+                    *answers.prompt_only_reasons.entry(rule.clone()).or_default() += 1;
+                }
+                continue;
+            }
+            let key = want
+                .iter()
+                .map(|grant| generalized(grant))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let entry = answers.grants.entry(key).or_default();
+            match field("gate_decision") {
+                Some("approve" | "approve-grant") => {
+                    entry.approved += 1;
+                    entry.sessions.insert(session.clone());
+                    if rules.iter().any(|rule| rule == "kernel:minimum-rank") {
+                        entry.below_floor += 1;
+                    }
+                }
+                Some("deny") => entry.denied += 1,
+                _ => {}
+            }
+        }
+    }
+    answers
+}
+
+/// The `--allow` capabilities that admit a set of grants: a host's registry
+/// when it has one, otherwise the grant itself.
+pub(crate) fn admitting_capabilities(grants: &[String]) -> Vec<String> {
+    grants
+        .iter()
+        .map(|grant| {
+            let host = grant.strip_prefix("egress:");
+            keel_provenance::registry::REGISTRIES
+                .iter()
+                .find(|registry| host.is_some_and(|host| registry.hosts.contains(&host)))
+                .map_or_else(
+                    || grant.clone(),
+                    |registry| format!("registry:{}", registry.name),
+                )
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Whether the operator approved a set of grants in enough sessions and never
+/// denied it.
+pub(crate) fn worth_admitting(answers: &GrantAnswers) -> bool {
+    answers.denied == 0 && answers.sessions.len() >= APPROVAL_SESSIONS
+}
+
+/// Names the grants that would have removed the prompts the operator always
+/// approved, across sealed, authenticated sessions, and the `--allow` that
+/// would admit them at launch instead (PLAN D109, D112).
+///
+/// # Errors
+///
+/// Returns an error when the session directory cannot be read.
+pub fn approvals_report(sessions: &[String]) -> Result<(String, Vec<String>), CliError> {
+    let (sessions, skipped) = sealed_sessions(sessions)?;
+    let answers = answers(&sessions);
+    Ok((
+        render_approvals(&answers, sessions.len(), skipped),
+        suggested_capabilities(&answers),
+    ))
+}
+
+/// The answered prompts of the named sealed sessions, with how many sessions
+/// were counted and how many were skipped, for `keel report --html`.
+///
+/// # Errors
+///
+/// Returns an error when the session directory cannot be read.
+pub(crate) fn approval_answers(sessions: &[String]) -> Result<(Answers, usize, usize), CliError> {
+    let (sessions, skipped) = sealed_sessions(sessions)?;
+    Ok((answers(&sessions), sessions.len(), skipped))
+}
+
+/// The `--allow` capabilities the approvals report suggests, sorted.
+fn suggested_capabilities(answers: &Answers) -> Vec<String> {
+    answers
+        .grants
+        .iter()
+        .filter(|(_, answers)| worth_admitting(answers))
+        .flat_map(|(grants, _)| admitting_capabilities(grants))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// A policy draft granting `suggestions`: a new policy, or `extend` with
+/// every rule and grant kept. `None` when `extend` already grants them all.
+/// A grant no policy may carry, such as a host of one label, is left out.
+/// A new policy that grants a push or a pull request is scoped to the GitHub
+/// origin of `workspace`.
+///
+/// # Errors
+///
+/// Returns an error when no suggestion may appear in a policy, a repository
+/// is needed and cannot be found, `extend` cannot be loaded, or the draft
+/// does not compile and verify.
+pub fn approvals_policy_draft(
+    suggestions: &[String],
+    extend: Option<&Path>,
+    drop: &[String],
+    workspace: &Path,
+    created_at_ms: u64,
+) -> Result<Option<PolicyArtifact>, CliError> {
+    let error = |error: keel_compile::CompileError| CliError::new(error.to_string());
+    let parsed: Vec<_> = suggestions
+        .iter()
+        .filter_map(|grant| Grant::parse(grant).ok())
+        .filter(Grant::in_policy)
+        .collect();
+    if parsed.is_empty() && (drop.is_empty() || extend.is_none()) {
+        return Err(CliError::new(
+            "no suggested grant may appear in a policy; admit it with --allow instead",
+        ));
+    }
+    let needs_repository = parsed.iter().any(Grant::needs_repository);
+    let grants: Vec<_> = parsed.iter().map(Grant::render).collect();
+    let mut addition = Vec::new();
+    if !grants.is_empty() {
+        addition.push(format!(
+            "Allow {}. The operator approved these at every prompt in two or more sessions and \
+             never denied them (keel report --approvals).",
+            grants.join(", ")
+        ));
+    }
+    let Some(path) = extend else {
+        let translation = keel_compile::PolicyTranslation {
+            repository: needs_repository
+                .then(|| github_origin(workspace))
+                .transpose()?,
+            grants,
+            rules: Vec::new(),
+            tools: Vec::new(),
+            blockers: Vec::new(),
+            notes: Vec::new(),
+        };
+        return PolicyArtifact::draft(&addition.join(" "), translation, created_at_ms)
+            .map(Some)
+            .map_err(error);
+    };
+    let existing = PolicyArtifact::load(path).map_err(error)?;
+    if needs_repository && existing.repository().is_none() {
+        return Err(CliError::new(format!(
+            "{} names no repository, and the suggested push or pull request grants need one",
+            path.display()
+        )));
+    }
+    let drop: Vec<_> = drop
+        .iter()
+        .filter(|grant| existing.grants().contains(grant) && !grants.contains(grant))
+        .cloned()
+        .collect();
+    if !drop.is_empty() {
+        addition.push(format!(
+            "Remove {}. No session used them in the last {STALE_SESSIONS} sessions that admitted \
+             them, or for {STALE_DAYS} days (keel report --grants).",
+            drop.join(", ")
+        ));
+    }
+    let changed = existing
+        .with_changed_grants(&grants, &drop, &addition.join(" "), created_at_ms)
+        .map_err(error)?;
+    Ok((changed.grants() != existing.grants()).then_some(changed))
+}
+
+/// One set of grants and its answers, as `GRANTS: approved N times in M
+/// sessions`.
+fn describe_answers(grants: &[String], answers: &GrantAnswers) -> String {
+    let sessions = answers.sessions.len();
+    let grants: Vec<_> = grants.iter().map(|grant| visible(grant)).collect();
+    format!(
+        "{}: approved {} in {sessions} session{}{}",
+        grants.join(" + "),
+        if answers.approved == 1 {
+            "once".to_owned()
+        } else {
+            format!("{} times", answers.approved)
+        },
+        if sessions == 1 { "" } else { "s" },
+        if answers.below_floor > 0 {
+            format!(", {} after untrusted content", answers.below_floor)
+        } else {
+            String::new()
+        }
+    )
+}
+
+fn render_approvals(answers: &Answers, sealed: usize, skipped: usize) -> String {
+    use std::fmt::Write as _;
+    let mut output = format!(
+        "Prompts by the grant that would remove them ({sealed} sealed, authenticated sessions)\n"
+    );
+    let mut admit = BTreeMap::<Vec<String>, Vec<(&Vec<String>, &GrantAnswers)>>::new();
+    let (mut once, mut denied) = (Vec::new(), Vec::new());
+    for (grants, entry) in &answers.grants {
+        if entry.denied > 0 {
+            denied.push((grants, entry));
+        } else if worth_admitting(entry) {
+            admit
+                .entry(admitting_capabilities(grants))
+                .or_default()
+                .push((grants, entry));
+        } else if entry.approved > 0 {
+            once.push((grants, entry));
+        }
+    }
+    if admit.is_empty() {
+        let _ = writeln!(
+            output,
+            "\nNothing was approved in {APPROVAL_SESSIONS} or more sessions without a denial."
+        );
+    } else {
+        let _ = writeln!(
+            output,
+            "\nApproved in {APPROVAL_SESSIONS} or more sessions and never denied. \
+             Admitting them at launch removes these prompts:"
+        );
+        for (capabilities, entries) in &admit {
+            let flags: Vec<_> = capabilities
+                .iter()
+                .map(|capability| format!("--allow {}", visible(capability)))
+                .collect();
+            let _ = writeln!(output, "  {}", flags.join(" "));
+            for (grants, entry) in entries {
+                let _ = writeln!(output, "      {}", describe_answers(grants, entry));
+            }
+        }
+        if admit
+            .values()
+            .flatten()
+            .any(|(_, entry)| entry.below_floor > 0)
+        {
+            let _ = writeln!(
+                output,
+                "  An admitted grant needs no prompt even after the agent reads untrusted \
+                 content. Prompts counted \"after untrusted content\" would also go."
+            );
+        }
+        if admit
+            .keys()
+            .flatten()
+            .any(|capability| Grant::parse(capability).is_ok_and(|grant| grant.needs_repository()))
+        {
+            let _ = writeln!(
+                output,
+                "  Push and pull request grants apply to the repository the run admits, \
+                 which a session does not record."
+            );
+        }
+    }
+    if !once.is_empty() {
+        let _ = writeln!(output, "\nApproved in one session only:");
+        for (grants, entry) in once {
+            let _ = writeln!(output, "  {}", describe_answers(grants, entry));
+        }
+    }
+    if !denied.is_empty() {
+        let _ = writeln!(output, "\nDenied at least once, so not suggested:");
+        for (grants, entry) in denied {
+            let grants: Vec<_> = grants.iter().map(|grant| visible(grant)).collect();
+            let _ = writeln!(
+                output,
+                "  {}: approved {}, denied {}",
+                grants.join(" + "),
+                entry.approved,
+                entry.denied
+            );
+        }
+    }
+    render_uncounted(&mut output, answers, skipped);
+    output
+}
+
+/// The prompts the report does not suggest a grant for, and the sessions it
+/// skipped.
+fn render_uncounted(output: &mut String, answers: &Answers, skipped: usize) {
+    use std::fmt::Write as _;
+    if answers.prompt_only > 0 {
+        let _ = writeln!(
+            *output,
+            "\n{} prompts carried a reason no grant answers, so they are never suggested:",
+            answers.prompt_only
+        );
+        for (reason, count) in &answers.prompt_only_reasons {
+            let _ = writeln!(*output, "  {}: {count}", visible(reason));
+        }
+    }
+    if answers.unnamed > 0 {
+        let _ = writeln!(
+            *output,
+            "\n{} answered egress prompts were recorded before Keel named the host \
+             and are not counted.",
+            answers.unnamed
+        );
+    }
+    if skipped > 0 {
+        let _ = writeln!(
+            *output,
+            "\n{skipped} sessions skipped: still running, unsealed, or without an authenticated chain"
+        );
+    }
+}
+
+/// Sessions in a row that admitted a grant without using it, after which the
+/// grant is stale.
+const STALE_SESSIONS: usize = 12;
+/// Days since a grant was last used, or first admitted, after which it is
+/// stale.
+const STALE_DAYS: u64 = 30;
+
+/// How the sessions that admitted one grant used it.
+#[derive(Default)]
+struct GrantUse {
+    admitted: usize,
+    used: usize,
+    /// Admitting sessions since the last one that used it.
+    since_use: usize,
+    first_admitted_ms: Option<u64>,
+    last_used_ms: Option<u64>,
+}
+
+impl GrantUse {
+    fn stale(&self, now_ms: u64) -> bool {
+        let since = self.last_used_ms.or(self.first_admitted_ms);
+        self.admitted > 0
+            && (self.since_use >= STALE_SESSIONS
+                || since.is_some_and(|since| {
+                    now_ms.saturating_sub(since) >= STALE_DAYS * 24 * 60 * 60 * 1000
+                }))
+    }
+}
+
+/// Whether the stale-grant rule can say anything about a grant: only a grant
+/// that admits actions leaves a `used` record.
+fn measurable(grant: &str) -> bool {
+    ["egress:", "push:", "pr:"]
+        .iter()
+        .any(|prefix| grant.starts_with(prefix))
+}
+
+/// Whether an admitted grant covers a grant an action used: the same grant,
+/// or a `push:ref:` pattern whose `*` matches the pushed branch.
+fn covers(admitted: &str, used: &str) -> bool {
+    admitted == used
+        || admitted
+            .strip_prefix("push:ref:refs/heads/")
+            .and_then(|pattern| pattern.strip_suffix('*'))
+            .zip(used.strip_prefix("push:ref:refs/heads/"))
+            .is_some_and(|(prefix, branch)| branch.starts_with(prefix))
+}
+
+/// A session's start, the grants it admitted, and the grants its actions
+/// used. `None` for a session recorded before Keel named used grants.
+fn session_grants(records: &[AuditRecord]) -> Option<(u64, BTreeSet<String>, BTreeSet<String>)> {
+    let manifest = records
+        .iter()
+        .find(|record| record.payload.event == "kernel.run-admitted")
+        .and_then(|record| record.payload.fields.get("manifest"))
+        .and_then(|manifest| crate::readable_manifest(manifest))?;
+    if manifest["run"]["records_used_grants"] != serde_json::Value::Bool(true) {
+        return None;
+    }
+    let names = |list: &serde_json::Value, prefix: &str| -> BTreeSet<String> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(|name| format!("{prefix}{name}")))
+            .collect()
+    };
+    let authority = &manifest["authority"];
+    let mut admitted = names(&authority["capabilities"], "");
+    admitted.extend(names(&authority["egress_hosts"], "egress:"));
+    let used = records
+        .iter()
+        .filter(|record| record.payload.event == "kernel.action")
+        .filter_map(|record| record.payload.fields.get("used"))
+        .filter_map(|used| serde_json::from_str::<Vec<String>>(used).ok())
+        .flatten()
+        .collect();
+    let started = records
+        .first()
+        .map_or(0, |record| record.payload.timestamp_ms);
+    Some((started, admitted, used))
+}
+
+/// For each measurable grant of `grants`, how the sessions that admitted it
+/// used it, and how many sessions predate the record of used grants.
+fn grant_use(grants: &[String], sessions: &[SealedSession]) -> (BTreeMap<String, GrantUse>, usize) {
+    let mut recorded: Vec<_> = sessions
+        .iter()
+        .filter_map(|(_, records)| session_grants(records))
+        .collect();
+    let older = sessions.len() - recorded.len();
+    recorded.sort_by_key(|(started, ..)| *started);
+    let mut uses = BTreeMap::new();
+    for grant in grants.iter().filter(|grant| measurable(grant)) {
+        let entry: &mut GrantUse = uses.entry(grant.clone()).or_default();
+        for (started, admitted, used) in &recorded {
+            if !admitted.contains(grant) {
+                continue;
+            }
+            entry.admitted += 1;
+            entry.first_admitted_ms.get_or_insert(*started);
+            if used.iter().any(|used| covers(grant, used)) {
+                entry.used += 1;
+                entry.since_use = 0;
+                entry.last_used_ms = Some(*started);
+            } else {
+                entry.since_use += 1;
+            }
+        }
+    }
+    (uses, older)
+}
+
+/// Which grants of an accepted policy the sessions used, and which have gone
+/// unused for 12 admitting sessions or 30 days (PLAN D115).
+///
+/// # Errors
+///
+/// Returns an error when the policy or the session directory cannot be read.
+pub fn grants_report(
+    policy: &Path,
+    sessions: &[String],
+    now_ms: u64,
+) -> Result<(String, Vec<String>), CliError> {
+    let artifact =
+        PolicyArtifact::load(policy).map_err(|error| CliError::new(error.to_string()))?;
+    let (sessions, skipped) = sealed_sessions(sessions)?;
+    let (uses, older) = grant_use(artifact.grants(), &sessions);
+    Ok(render_grants(
+        artifact.grants(),
+        &uses,
+        older,
+        skipped,
+        now_ms,
+    ))
+}
+
+/// The grants of `extend` that the stale-grant rule would drop.
+///
+/// # Errors
+///
+/// Returns an error when the policy or the session directory cannot be read.
+pub fn stale_grants(
+    extend: &Path,
+    sessions: &[String],
+    now_ms: u64,
+) -> Result<Vec<String>, CliError> {
+    grants_report(extend, sessions, now_ms).map(|(_, stale)| stale)
+}
+
+fn render_grants(
+    grants: &[String],
+    uses: &BTreeMap<String, GrantUse>,
+    older: usize,
+    skipped: usize,
+    now_ms: u64,
+) -> (String, Vec<String>) {
+    use std::fmt::Write as _;
+    let days = |ms: u64| now_ms.saturating_sub(ms) / (24 * 60 * 60 * 1000);
+    let mut output = String::from("Policy grants by use\n");
+    let mut stale = Vec::new();
+    for (grant, entry) in uses {
+        let line = if entry.admitted == 0 {
+            "no session admitted it".to_owned()
+        } else {
+            let last = entry.last_used_ms.map_or_else(
+                || "never used".to_owned(),
+                |last| format!("last used {} days ago", days(last)),
+            );
+            format!(
+                "used in {} of {} sessions that admitted it, {last}",
+                entry.used, entry.admitted
+            )
+        };
+        let mark = if entry.stale(now_ms) {
+            stale.push(grant.clone());
+            "  (stale)"
+        } else {
+            ""
+        };
+        let _ = writeln!(output, "  {}: {line}{mark}", visible(grant));
+    }
+    let unmeasured: Vec<_> = grants
+        .iter()
+        .filter(|grant| !measurable(grant))
+        .map(|grant| visible(grant))
+        .collect();
+    if !unmeasured.is_empty() {
+        let _ = writeln!(
+            output,
+            "\nNot measured, since no action records them: {}",
+            unmeasured.join(", ")
+        );
+    }
+    if stale.is_empty() {
+        let _ = writeln!(output, "\nNo grant is stale.");
+    } else {
+        let _ = writeln!(
+            output,
+            "\nStale: unused in the last {STALE_SESSIONS} sessions that admitted it, or for \
+             {STALE_DAYS} days. To draft the policy without them:\n  keel report --approvals \
+             --policy POLICY --draft-policy NEXT --drop-stale"
+        );
+    }
+    if older > 0 {
+        let _ = writeln!(
+            output,
+            "\n{older} sessions predate the record of used grants and are not counted."
+        );
+    }
+    if skipped > 0 {
+        let _ = writeln!(
+            output,
+            "\n{skipped} sessions skipped: still running, unsealed, or without an authenticated chain"
+        );
+    }
+    (output, stale)
+}
+
 /// A session's identifier and its verified audit records.
 type SealedSession = (String, Vec<AuditRecord>);
 
@@ -2911,206 +3779,6 @@ fn sealed_sessions(sessions: &[String]) -> Result<(Vec<SealedSession>, usize), C
         }
     }
     Ok((sealed, skipped))
-}
-
-/// One described block from the context digest log.
-struct LoggedBlock {
-    place: String,
-    kind: String,
-    tool_use: Option<String>,
-}
-
-/// Per-session measurements of what model requests carried, from the
-/// shadow context digest log.
-#[derive(Default)]
-struct ContextSummary {
-    requests: usize,
-    responses: usize,
-    blocks: BTreeMap<&'static str, usize>,
-    /// Requests whose context holds no tool output and no assistant block
-    /// the model did not emit: those a per-turn rank could place above 0.
-    untainted: usize,
-    system_variants: BTreeSet<String>,
-    tool_variants: BTreeSet<String>,
-}
-
-impl ContextSummary {
-    fn observe(records: &[AuditRecord]) -> Self {
-        let mut summary = Self::default();
-        let mut described = HashMap::<String, LoggedBlock>::new();
-        let mut emitted = HashSet::<String>::new();
-        let mut emitted_tools = HashSet::<String>::new();
-        for record in records {
-            let fields = &record.payload.fields;
-            if record.payload.event != "kernel.model-context" {
-                continue;
-            }
-            for block in fields
-                .get("blocks")
-                .and_then(|blocks| serde_json::from_str::<Vec<serde_json::Value>>(blocks).ok())
-                .unwrap_or_default()
-            {
-                let text = |name: &str| {
-                    block
-                        .get(name)
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                };
-                if let (Some(digest), Some(place), Some(kind)) =
-                    (text("digest"), text("place"), text("kind"))
-                {
-                    described.insert(
-                        digest,
-                        LoggedBlock {
-                            place,
-                            kind,
-                            tool_use: text("tool_use"),
-                        },
-                    );
-                }
-            }
-            let sequence = fields
-                .get("sequence")
-                .map(|sequence| sequence.split_whitespace().collect::<Vec<_>>())
-                .unwrap_or_default();
-            if fields.get("phase").is_some_and(|phase| phase == "response") {
-                summary.responses += 1;
-                for digest in sequence {
-                    emitted.insert(digest.to_owned());
-                    if let Some(tool) = described
-                        .get(digest)
-                        .and_then(|block| block.tool_use.clone())
-                    {
-                        emitted_tools.insert(tool);
-                    }
-                }
-                continue;
-            }
-            summary.requests += 1;
-            let (mut system, mut tools, mut tainted) = (String::new(), String::new(), false);
-            for digest in sequence {
-                let Some(block) = described.get(digest) else {
-                    *summary.blocks.entry("undescribed").or_default() += 1;
-                    tainted = true;
-                    continue;
-                };
-                // A block is described once, where it first appeared, so a
-                // model block carried back is recognized by digest.
-                let category = if emitted.contains(digest) {
-                    "assistant, emitted by the model"
-                } else if block.place == "system" {
-                    system.push_str(digest);
-                    "system"
-                } else if block.place == "tools" {
-                    tools.push_str(digest);
-                    "tool definition"
-                } else if block.place.ends_with(".assistant") {
-                    tainted = true;
-                    "assistant, not emitted by the model"
-                } else if block.kind == "tool_result" {
-                    tainted = true;
-                    if block
-                        .tool_use
-                        .as_ref()
-                        .is_some_and(|tool| emitted_tools.contains(tool))
-                    {
-                        "tool result, bound to a model tool call"
-                    } else {
-                        "tool result, unbound"
-                    }
-                } else {
-                    "user content (operator match not yet recorded)"
-                };
-                *summary.blocks.entry(category).or_default() += 1;
-            }
-            summary.untainted += usize::from(!tainted);
-            summary.system_variants.insert(system);
-            summary.tool_variants.insert(tools);
-        }
-        summary
-    }
-
-    /// Adds another session's counts; variant sets are unioned.
-    fn absorb(&mut self, other: &Self) {
-        self.requests += other.requests;
-        self.responses += other.responses;
-        self.untainted += other.untainted;
-        for (category, count) in &other.blocks {
-            *self.blocks.entry(category).or_default() += count;
-        }
-        self.system_variants
-            .extend(other.system_variants.iter().cloned());
-        self.tool_variants
-            .extend(other.tool_variants.iter().cloned());
-    }
-
-    fn render(&self, output: &mut String) {
-        use std::fmt::Write as _;
-        let _ = writeln!(output, "  model requests:          {}", self.requests);
-        let _ = writeln!(output, "  model responses logged:  {}", self.responses);
-        let _ = writeln!(
-            output,
-            "  without tool output:     {}  (could rank above 0 per turn)",
-            self.untainted
-        );
-        let _ = writeln!(
-            output,
-            "  system prompt variants:  {}; tool set variants: {}",
-            self.system_variants.len(),
-            self.tool_variants.len()
-        );
-        for (category, count) in &self.blocks {
-            let _ = writeln!(output, "  blocks, {category}: {count}");
-        }
-    }
-}
-
-/// Summarizes, per session, the shadow per-turn context digest log: how much
-/// of each model request's context the model itself emitted, how much is tool
-/// output, and how stable the harness's system prompt and tools are.
-///
-/// # Errors
-///
-/// Returns an error when the session directory cannot be read.
-pub fn context_report(sessions: &[String]) -> Result<String, CliError> {
-    use std::fmt::Write as _;
-    let (sessions, skipped) = sealed_sessions(sessions)?;
-    let mut output =
-        String::from("Per-turn context digest log (shadow; sealed, authenticated audit only)\n");
-    let mut logged = 0_usize;
-    let mut groups = BTreeMap::<String, (usize, ContextSummary)>::new();
-    for (session, records) in sessions {
-        let summary = ContextSummary::observe(&records);
-        if summary.requests == 0 {
-            continue;
-        }
-        logged += 1;
-        let entry = groups.entry(manifest_group(&records)).or_default();
-        entry.0 += 1;
-        entry.1.absorb(&summary);
-        let _ = writeln!(output, "\n{}", visible(&session));
-        if let Some(admitted) = manifest_summary(&records) {
-            let _ = writeln!(output, "  admitted: {}", visible(&admitted));
-        }
-        if let Some((_, teardown)) = teardown_summary(&records) {
-            let _ = writeln!(output, "  teardown: {}", visible(&teardown));
-        }
-        summary.render(&mut output);
-    }
-    if logged == 0 {
-        let _ = writeln!(output, "\nNo session has logged model context yet.");
-    }
-    for (group, (count, summary)) in &groups {
-        let _ = writeln!(output, "\nGroup: {} ({count} sessions)", visible(group));
-        summary.render(&mut output);
-    }
-    if skipped > 0 {
-        let _ = writeln!(
-            output,
-            "\n{skipped} sessions skipped: still running, unsealed, or without an authenticated chain"
-        );
-    }
-    Ok(output)
 }
 
 /// Verifies task audit chains and formats escalation-fatigue measurements.
@@ -3339,7 +4007,7 @@ fn percentile(sorted: &[u64], percent: usize) -> u64 {
     sorted[index]
 }
 
-fn visible(value: &str) -> String {
+pub(crate) fn visible(value: &str) -> String {
     value
         .chars()
         .flat_map(|character| {
@@ -3583,7 +4251,7 @@ pub fn write_runtime_request_in(
 /// Returns concise command help.
 #[must_use]
 pub const fn help() -> &'static str {
-    "usage:\n  keel setup [--prebuilt RELEASE_DIR]\n  keel setup --install-reaper | --remove-reaper\n  keel init [--set PROVIDER=COMMAND]... [--model PROVIDER=MODEL]... [--region REGION] [--github COMMAND] [--default PROVIDER]\n  keel doctor\n  keel mux [--workspace PATH] [RUN_OPTIONS] [-- CLAUDE_ARGS...]\n  keel run [--isolation vm|vm-v8|v8-sandboxed] [--provenance floor|gate-context] [--cpus N] [--memory GIB] [--reuse-connections] [--record-targets] [--ephemeral-workspace] [--schemas BUNDLE.json] [--keep-alive] [--idle-timeout HOURS] [--allow CAPABILITY] [--policy POLICY.json] [--continue SESSION] [--model MODEL] [--auth api-key|bedrock|openrouter] [--profile scoped --scope RULE|none|--scope-file FILE|--report REPORT [--exclude RULE]] [--model-token-budget N] HARNESS [ARGS...]\n  keel policy compile POLICY.md --output DRAFT.json [--translation RESULT.json]\n  keel policy compile --text TEXT --output DRAFT.json [--translation RESULT.json]\n  keel policy accept DRAFT.json --hash HASH --output POLICY.json\n  keel policy show POLICY.json\n  keel policy diff OLD.json NEW.json\n  keel attach SESSION\n  keel stop SESSION\n  keel recover SESSION | --all\n  keel status SESSION [--audit AUDIT.ndjson]\n  keel audit verify AUDIT.ndjson RUN_KEY_FILE\n  keel report AUDIT.ndjson RUN_KEY_FILE [AUDIT.ndjson RUN_KEY_FILE ...]\n  keel report --axes [SESSION ...]\n  keel report --context [SESSION ...]\n  keel export SESSION [SESSION ...] [--out FILE] [--otlp URL]\n  keel floor show SESSION [--state FLOOR.json]\n  keel floor lift SESSION [RANK]\n\ncapabilities:\n  egress:HOST\n  push:branch\n  push:ref:refs/heads/PATTERN\n  pr:create\n  pr:target:BRANCH\n  github:read-private-issues\n  deny:force-push\n  isolation:v8-sandboxed\n  workspace:public\n  workspace:own\n"
+    "usage:\n  keel setup [--build-images]\n  keel setup --image-inputs\n  keel setup --install-reaper | --remove-reaper\n  keel init [--set PROVIDER=COMMAND]... [--model PROVIDER=MODEL]... [--region REGION] [--github COMMAND] [--default PROVIDER]\n  keel doctor\n  keel mux [--workspace PATH] [RUN_OPTIONS] [-- CLAUDE_ARGS...]\n  keel run [--isolation vm|vm-v8|v8-sandboxed] [--provenance floor|gate-context] [--cpus N] [--memory GIB] [--reuse-connections] [--record-targets] [--max-prompts N|--unattended] [--ephemeral-workspace] [--schemas BUNDLE.json] [--keep-alive] [--idle-timeout HOURS] [--allow CAPABILITY] [--policy POLICY.json] [--continue SESSION] [--model MODEL] [--auth api-key|bedrock|openrouter] [--profile scoped --scope RULE|none|--scope-file FILE|--report REPORT [--exclude RULE]] [--model-token-budget N] HARNESS [ARGS...]\n  keel policy compile POLICY.md --output DRAFT.json [--translation RESULT.json]\n  keel policy compile --text TEXT --output DRAFT.json [--translation RESULT.json]\n  keel policy accept DRAFT.json --hash HASH --output POLICY.json\n  keel policy show POLICY.json\n  keel policy diff OLD.json NEW.json\n  keel attach SESSION\n  keel stop SESSION\n  keel recover SESSION | --all\n  keel status SESSION [--audit AUDIT.ndjson]\n  keel audit verify AUDIT.ndjson RUN_KEY_FILE\n  keel report AUDIT.ndjson RUN_KEY_FILE [AUDIT.ndjson RUN_KEY_FILE ...]\n  keel report --axes [SESSION ...]\n  keel report --approvals [--draft-policy OUT [--policy EXISTING [--drop-stale]]] [SESSION ...]\n  keel report --grants --policy POLICY [SESSION ...]\n  keel report --html SESSION [SESSION ...] [--out FILE]\n  keel export SESSION [SESSION ...] [--out FILE] [--otlp URL]\n  keel index\n  keel query SQL\n  keel floor show SESSION [--state FLOOR.json]\n  keel floor lift SESSION [RANK]\n\ncapabilities:\n  egress:HOST\n  registry:NAME\n  push:branch\n  push:ref:refs/heads/PATTERN\n  pr:create\n  pr:target:BRANCH\n  pr:draft\n  github:read-private-issues\n  deny:force-push\n  isolation:v8-sandboxed\n  workspace:public\n  workspace:own\n"
 }
 
 #[cfg(test)]
@@ -3614,7 +4282,17 @@ mod tests {
     fn parses_setup_and_doctor_without_arguments() {
         assert_eq!(
             parse_args(args(&["setup"])).unwrap(),
-            Command::Setup { prebuilt: None }
+            Command::Setup {
+                build_images: false
+            }
+        );
+        assert_eq!(
+            parse_args(args(&["setup", "--build-images"])).unwrap(),
+            Command::Setup { build_images: true }
+        );
+        assert_eq!(
+            parse_args(args(&["setup", "--image-inputs"])).unwrap(),
+            Command::ImageInputs
         );
         assert_eq!(
             parse_args(args(&["setup", "--install-reaper"])).unwrap(),
@@ -3623,12 +4301,6 @@ mod tests {
         assert_eq!(
             parse_args(args(&["setup", "--remove-reaper"])).unwrap(),
             Command::Reaper { install: false }
-        );
-        assert_eq!(
-            parse_args(args(&["setup", "--prebuilt", "release"])).unwrap(),
-            Command::Setup {
-                prebuilt: Some(PathBuf::from("release"))
-            }
         );
         assert_eq!(parse_args(args(&["doctor"])).unwrap(), Command::Doctor);
         assert!(parse_args(args(&["setup", "--unknown"])).is_err());
@@ -5004,9 +5676,7 @@ mod tests {
 
 #[cfg(test)]
 mod axes_tests {
-    use super::{
-        AuditRecord, AxesDecision, AxesSummary, Command, ContextSummary, axes_decision, parse_args,
-    };
+    use super::{AuditRecord, AxesDecision, AxesSummary, Command, axes_decision, parse_args};
     use std::{collections::BTreeMap, ffi::OsString};
 
     fn fields(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -5185,16 +5855,16 @@ mod axes_tests {
         );
     }
 
-    fn context_record(phase: &str, sequence: &str, blocks: &str) -> AuditRecord {
+    fn event_record(event: &str) -> AuditRecord {
         AuditRecord {
             seq: 0,
             run_id: "run".to_owned(),
             previous_hash: String::new(),
             payload: keel_audit::AuditPayload {
                 timestamp_ms: 0,
-                event: "kernel.model-context".to_owned(),
+                event: event.to_owned(),
                 action_id: Some(1),
-                fields: fields(&[("phase", phase), ("sequence", sequence), ("blocks", blocks)]),
+                fields: BTreeMap::new(),
             },
             record_hash: String::new(),
             mac: String::new(),
@@ -5202,43 +5872,8 @@ mod axes_tests {
     }
 
     #[test]
-    fn context_summary_separates_model_output_from_tool_output() {
-        let records = [
-            context_record(
-                "request",
-                "s1 u1",
-                r#"[{"place":"system","kind":"text","digest":"s1"},
-                    {"place":"messages.0.user","kind":"text","digest":"u1"}]"#,
-            ),
-            context_record(
-                "response",
-                "a1",
-                r#"[{"place":"response","kind":"tool_use","digest":"a1","tool_use":"t1"}]"#,
-            ),
-            context_record(
-                "request",
-                "s1 u1 a1 r1 f1",
-                r#"[{"place":"messages.2.user","kind":"tool_result","digest":"r1","tool_use":"t1"},
-                    {"place":"messages.3.assistant","kind":"text","digest":"f1"}]"#,
-            ),
-        ];
-        let summary = ContextSummary::observe(&records);
-        assert_eq!((summary.requests, summary.responses), (2, 1));
-        assert_eq!(
-            summary.untainted, 1,
-            "only the first request has no tool output"
-        );
-        assert_eq!(summary.system_variants.len(), 1);
-        assert_eq!(summary.blocks["assistant, emitted by the model"], 1);
-        assert_eq!(summary.blocks["assistant, not emitted by the model"], 1);
-        assert_eq!(summary.blocks["tool result, bound to a model tool call"], 1);
-        assert_eq!(summary.blocks["system"], 2);
-    }
-
-    #[test]
     fn teardown_records_are_summarized_with_unmet_postconditions() {
-        let mut record = context_record("request", "", "[]");
-        record.payload.event = "kernel.run-teardown".to_owned();
+        let mut record = event_record("kernel.run-teardown");
         record.payload.fields = fields(&[
             ("ok", "false"),
             ("stop_reason", "shutdown"),
@@ -5280,8 +5915,7 @@ mod axes_tests {
             "interrupted",
             "a live process that is not the trusted runtime does not count"
         );
-        let mut record = context_record("request", "", "[]");
-        record.payload.event = "kernel.run-admitted".to_owned();
+        let mut record = event_record("kernel.run-admitted");
         record.payload.fields = fields(&[
             (
                 "manifest",
@@ -5295,8 +5929,7 @@ mod axes_tests {
                 "claude on anthropic/claude-sonnet-4.6 via openrouter, kernel 6.12.111-0-virt, policy none, manifest 0123456789ab"
             )
         );
-        let mut grouped = context_record("request", "", "[]");
-        grouped.payload.event = "kernel.run-admitted".to_owned();
+        let mut grouped = event_record("kernel.run-admitted");
         grouped.payload.fields = fields(&[(
             "manifest",
             r#"{"kernel_release":"6.12.111-0-virt","model":{"model":"m","provider":"bedrock"},"run":{"harness":"claude"}}"#,
@@ -5307,13 +5940,594 @@ mod axes_tests {
         );
         assert_eq!(super::manifest_summary(&[]), None);
         assert_eq!(super::manifest_group(&[]), "no admission manifest");
+        // A manifest names its format; this build reads version 1 and one
+        // without a version, and leaves a newer one unread.
+        assert!(super::readable_manifest(r#"{"run":{}}"#).is_some());
+        assert!(super::readable_manifest(r#"{"version":1,"run":{}}"#).is_some());
+        assert!(super::readable_manifest(r#"{"version":2,"run":{}}"#).is_none());
     }
 
     #[test]
-    fn report_context_parses_sessions() {
-        assert!(matches!(
-            parse_args(["report", "--context"].map(OsString::from).to_vec()).unwrap(),
-            Command::ReportContext { sessions } if sessions.is_empty()
+    fn report_html_parses_sessions_and_an_output() {
+        let parse =
+            |words: &[&str]| parse_args(words.iter().map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(
+            parse(&["report", "--html", "run-1", "run-2", "--out", "r.html"]).unwrap(),
+            Command::ReportHtml {
+                sessions: vec!["run-1".to_owned(), "run-2".to_owned()],
+                out: Some(std::path::PathBuf::from("r.html")),
+            }
+        );
+        assert!(parse(&["report", "--html"]).is_err());
+        assert!(parse(&["report", "--html", "../x"]).is_err());
+        assert!(parse(&["report", "--html", "run-1", "--out"]).is_err());
+        assert!(parse(&["report", "--html", "run-1", "--out", "a", "--out", "b"]).is_err());
+        assert!(parse(&["report", "--html", "--format", "run-1"]).is_err());
+    }
+
+    #[test]
+    fn report_approvals_parses_sessions() {
+        let parse =
+            |words: &[&str]| parse_args(words.iter().map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(
+            parse(&["report", "--approvals", "run-1"]).unwrap(),
+            Command::ReportApprovals {
+                sessions: vec!["run-1".to_owned()],
+                draft: None,
+                extend: None,
+                drop_stale: false,
+            }
+        );
+        assert_eq!(
+            parse(&["report", "--grants", "--policy", "p.json", "run-1"]).unwrap(),
+            Command::ReportGrants {
+                policy: std::path::PathBuf::from("p.json"),
+                sessions: vec!["run-1".to_owned()],
+            }
+        );
+        assert!(parse(&["report", "--grants", "run-1"]).is_err());
+        assert!(
+            parse(&[
+                "report",
+                "--approvals",
+                "--drop-stale",
+                "--draft-policy",
+                "d.json"
+            ])
+            .is_err()
+        );
+        assert_eq!(
+            parse(&[
+                "report",
+                "--approvals",
+                "--policy",
+                "p.json",
+                "--draft-policy",
+                "d.json",
+                "run-1"
+            ])
+            .unwrap(),
+            Command::ReportApprovals {
+                sessions: vec!["run-1".to_owned()],
+                draft: Some(std::path::PathBuf::from("d.json")),
+                extend: Some(std::path::PathBuf::from("p.json")),
+                drop_stale: false,
+            }
+        );
+        for bad in [
+            &["report", "--approvals", "../x"][..],
+            &["report", "--approvals", "--policy", "p.json"],
+            &[
+                "report",
+                "--approvals",
+                "--policy",
+                "p.json",
+                "--draft-policy",
+                "p.json",
+            ],
+            &[
+                "report",
+                "--approvals",
+                "--draft-policy",
+                "a",
+                "--draft-policy",
+                "b",
+            ],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn approvals_report_suggests_grants_approved_at_every_prompt() {
+        let record = |id: u64, class: &str, decision: &str, rules: &str, extra: &[(&str, &str)]| {
+            let mut fields = BTreeMap::from([
+                ("action_class".to_owned(), class.to_owned()),
+                ("prompt_presented".to_owned(), "true".to_owned()),
+                ("gate_decision".to_owned(), decision.to_owned()),
+                ("rules".to_owned(), rules.to_owned()),
+            ]);
+            for (name, value) in extra {
+                fields.insert((*name).to_owned(), (*value).to_owned());
+            }
+            keel_audit::AuditRecord {
+                seq: id,
+                run_id: "run".to_owned(),
+                previous_hash: String::new(),
+                payload: keel_audit::AuditPayload {
+                    timestamp_ms: id,
+                    event: "kernel.action".to_owned(),
+                    action_id: Some(id),
+                    fields,
+                },
+                record_hash: String::new(),
+                mac: String::new(),
+            }
+        };
+        // Egress records written before `want` existed name only the host.
+        let gate = |id: u64, host: &str, decision: &str, below_floor: bool| {
+            let rules = if below_floor {
+                r#"["intent:egress-host","kernel:minimum-rank"]"#
+            } else {
+                r#"["intent:egress-host"]"#
+            };
+            record(id, "egress", decision, rules, &[("gate_host", host)])
+        };
+        let push = |id: u64, branch: &str| {
+            let want = format!(r#"["push:branch","push:ref:refs/heads/{branch}"]"#);
+            record(
+                id,
+                "git-push",
+                "approve",
+                r#"["push-without-structured-intent"]"#,
+                &[("want", &want)],
+            )
+        };
+        let mut unnamed = gate(9, "x", "approve", false);
+        unnamed.payload.fields.remove("gate_host");
+        let sessions = vec![
+            (
+                "run-a".to_owned(),
+                vec![
+                    gate(1, "pypi.org:443", "approve", false),
+                    // The executed record of the same action counts once.
+                    gate(1, "pypi.org:443", "approve", false),
+                    gate(2, "files.pythonhosted.org:443", "approve-grant", true),
+                    gate(3, "api.osv.dev:443", "approve", false),
+                    gate(4, "evil.example:443", "approve", false),
+                    unnamed,
+                    push(5, "agent/fix-1"),
+                    record(
+                        6,
+                        "egress",
+                        "approve",
+                        r#"["intent:egress-host","payload:flow"]"#,
+                        &[("gate_host", "paste.example:443")],
+                    ),
+                    record(
+                        7,
+                        "pull-request",
+                        "approve",
+                        r#"["intent:pr-target"]"#,
+                        &[("want", r#"["pr:create","pr:target:main"]"#)],
+                    ),
+                ],
+            ),
+            (
+                "run-b".to_owned(),
+                vec![
+                    gate(1, "pypi.org:443", "approve", true),
+                    gate(2, "api.osv.dev:443", "approve", false),
+                    gate(3, "evil.example:443", "deny", false),
+                    gate(4, "docs.rs:443", "approve", false),
+                    push(5, "agent/fix-2"),
+                ],
+            ),
+        ];
+        let answers = crate::answers(&sessions);
+        let report = crate::render_approvals(&answers, sessions.len(), 1);
+        assert!(report.contains("  --allow registry:pypi\n"), "{report}");
+        assert!(
+            report.contains(
+                "egress:pypi.org: approved 2 times in 2 sessions, 1 after untrusted content"
+            ),
+            "{report}"
+        );
+        assert!(
+            report.contains("  --allow egress:api.osv.dev\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("  --allow push:branch --allow push:ref:refs/heads/agent/*\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("Approved in one session only:\n  egress:docs.rs"),
+            "{report}"
+        );
+        assert!(
+            report.contains("egress:files.pythonhosted.org: approved once in 1 session"),
+            "{report}"
+        );
+        assert!(
+            report.contains("pr:create + pr:target:main: approved once"),
+            "{report}"
+        );
+        assert!(
+            report.contains("egress:evil.example: approved 1, denied 1"),
+            "{report}"
+        );
+        assert!(!report.contains("--allow egress:evil.example"), "{report}");
+        assert!(!report.contains("paste.example"), "{report}");
+        assert!(
+            report.contains("1 prompts carried a reason no grant answers")
+                && report.contains("  payload:flow: 1\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("1 answered egress prompts were recorded before"),
+            "{report}"
+        );
+        assert!(report.contains("1 sessions skipped"), "{report}");
+        assert_eq!(
+            crate::suggested_capabilities(&answers),
+            [
+                "egress:api.osv.dev",
+                "push:branch",
+                "push:ref:refs/heads/agent/*",
+                "registry:pypi"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pushed_branch_is_suggested_as_its_prefix() {
+        for (grant, expected) in [
+            (
+                "push:ref:refs/heads/agent/fix",
+                "push:ref:refs/heads/agent/*",
+            ),
+            ("push:ref:refs/heads/a/b/c", "push:ref:refs/heads/a/b/*"),
+            ("push:ref:refs/heads/main", "push:ref:refs/heads/main"),
+            ("push:ref:refs/heads/agent/*", "push:ref:refs/heads/agent/*"),
+            ("egress:docs.rs", "egress:docs.rs"),
+        ] {
+            assert_eq!(crate::generalized(grant), expected);
+        }
+    }
+
+    #[test]
+    fn approvals_draft_a_new_policy_or_extend_an_existing_one() {
+        let root =
+            std::env::temp_dir().join(format!("keel-approvals-extend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let suggestions = [
+            "egress:api.osv.dev".to_owned(),
+            "registry:pypi".to_owned(),
+            // A host of one label is a launch decision; the draft leaves it out.
+            "egress:vendor".to_owned(),
+        ];
+        let fresh = crate::approvals_policy_draft(&suggestions, None, &[], &root, 10)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fresh.grants(),
+            [
+                "egress:api.osv.dev",
+                "egress:files.pythonhosted.org",
+                "egress:pypi.org"
+            ]
+        );
+        assert_eq!(fresh.repository(), None);
+        assert!(!fresh.is_accepted().unwrap());
+        assert!(
+            crate::approvals_policy_draft(&["egress:vendor".to_owned()], None, &[], &root, 10)
+                .is_err()
+        );
+
+        // A push grant scopes a new policy to the workspace's GitHub origin.
+        let push = [
+            "push:branch".to_owned(),
+            "push:ref:refs/heads/agent/*".to_owned(),
+        ];
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        assert!(crate::approvals_policy_draft(&push, None, &[], &workspace, 10).is_err());
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/Owner/Repo.git",
+            ],
+        ] {
+            assert!(
+                keel_provenance::trusted_git_command()
+                    .arg("-C")
+                    .arg(&workspace)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let scoped = crate::approvals_policy_draft(&push, None, &[], &workspace, 10)
+            .unwrap()
+            .unwrap();
+        assert_eq!(scoped.repository(), Some("owner/repo"));
+        assert_eq!(scoped.grants(), push);
+
+        let existing = root.join("policy.json");
+        let translation = keel_compile::PolicyTranslation {
+            repository: Some("o/r".to_owned()),
+            grants: vec!["push:branch".to_owned()],
+            rules: Vec::new(),
+            tools: Vec::new(),
+            blockers: Vec::new(),
+            notes: Vec::new(),
+        };
+        let mut accepted =
+            keel_compile::PolicyArtifact::draft("Feature pushes to o/r.", translation, 5).unwrap();
+        accepted.accept(6).unwrap();
+        accepted.save(&existing).unwrap();
+        let extended = crate::approvals_policy_draft(&suggestions, Some(&existing), &[], &root, 10)
+            .unwrap()
+            .unwrap();
+        assert!(extended.grants().contains(&"push:branch".to_owned()));
+        assert!(extended.grants().contains(&"egress:pypi.org".to_owned()));
+        assert!(!extended.is_accepted().unwrap());
+        // Nothing new to add: no draft.
+        extended.save(&existing).unwrap();
+        assert!(
+            crate::approvals_policy_draft(&suggestions, Some(&existing), &[], &root, 11)
+                .unwrap()
+                .is_none()
+        );
+        // A stale grant is left out of the draft, and the source says why.
+        let dropped = crate::approvals_policy_draft(
+            &[],
+            Some(&existing),
+            &[
+                "egress:api.osv.dev".to_owned(),
+                "egress:not-granted.example".to_owned(),
+            ],
+            &root,
+            12,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!dropped.grants().contains(&"egress:api.osv.dev".to_owned()));
+        assert!(dropped.grants().contains(&"egress:pypi.org".to_owned()));
+        // An existing policy with no repository cannot take a push grant.
+        fresh.save(&existing).unwrap();
+        let refused = crate::approvals_policy_draft(&push, Some(&existing), &[], &root, 12);
+        assert!(refused.is_err_and(|error| error.to_string().contains("names no repository")),);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_run_can_cap_its_prompts() {
+        let run = |extra: &[&str]| {
+            let mut arguments = vec!["run"];
+            arguments.extend_from_slice(extra);
+            arguments.push("claude");
+            parse_args(arguments.into_iter().map(OsString::from))
+        };
+        let max_prompts = |extra: &[&str]| match run(extra) {
+            Ok(Command::Run(request)) => Ok(request.max_prompts),
+            Ok(_) => panic!("expected a run"),
+            Err(error) => Err(error),
+        };
+        assert_eq!(max_prompts(&[]).unwrap(), None);
+        assert_eq!(max_prompts(&["--max-prompts", "3"]).unwrap(), Some(3));
+        assert_eq!(max_prompts(&["--unattended"]).unwrap(), Some(0));
+        for bad in [
+            &["--max-prompts", "-1"][..],
+            &["--max-prompts", "10001"],
+            &["--max-prompts"],
+            &["--unattended", "--max-prompts", "2"],
+        ] {
+            assert!(max_prompts(bad).is_err(), "{bad:?}");
+        }
+        let Ok(Command::Run(request)) = run(&["--unattended"]) else {
+            panic!("expected a run");
+        };
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(wire["max_prompts"], 0);
+        let Ok(Command::Run(request)) = run(&[]) else {
+            panic!("expected a run");
+        };
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("max_prompts")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pr_draft_is_kept_only_for_a_private_origin() {
+        let root = std::env::temp_dir().join(format!("keel-pr-draft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widget.git",
+            ],
+        ] {
+            assert!(
+                keel_provenance::trusted_git_command()
+                    .arg("-C")
+                    .arg(&root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let Ok(Command::Run(template)) = parse_args(
+            [
+                "run",
+                "--allow",
+                "pr:create",
+                "--allow",
+                "pr:draft",
+                "claude",
+            ]
+            .map(OsString::from),
+        ) else {
+            panic!("expected a run");
+        };
+        for (visibility, kept, notice) in [
+            (crate::Visibility::Private, true, None),
+            (
+                crate::Visibility::Public,
+                false,
+                Some("acme/widget is public"),
+            ),
+            (crate::Visibility::Unknown, false, Some("could not tell")),
+        ] {
+            let mut request = template.clone();
+            let printed = crate::restrict_pr_draft_with(&mut request, &root, |repository| {
+                assert_eq!(repository, "acme/widget");
+                visibility
+            });
+            assert_eq!(request.allow.contains(&"pr:draft".to_owned()), kept);
+            assert!(request.allow.contains(&"pr:create".to_owned()));
+            assert_eq!(printed.is_some(), notice.is_some());
+            if let (Some(printed), Some(notice)) = (printed, notice) {
+                assert!(printed.contains(notice), "{printed}");
+            }
+        }
+        // No origin: dropped, and the reason says so.
+        let bare = std::env::temp_dir().join(format!("keel-pr-draft-bare-{}", std::process::id()));
+        std::fs::create_dir_all(&bare).unwrap();
+        let mut request = template.clone();
+        let printed = crate::restrict_pr_draft_with(&mut request, &bare, |_| unreachable!());
+        assert!(printed.is_some() && !request.allow.contains(&"pr:draft".to_owned()));
+        std::fs::remove_dir_all(bare).unwrap();
+        // Without pr:draft nothing is probed.
+        let mut plain = template;
+        plain.allow.retain(|grant| grant != "pr:draft");
+        assert!(crate::restrict_pr_draft_with(&mut plain, &root, |_| unreachable!()).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_grants_report_finds_grants_no_session_used() {
+        let day = 24 * 60 * 60 * 1000_u64;
+        let record =
+            |seq: u64, ms: u64, event: &str, fields: &[(&str, String)]| keel_audit::AuditRecord {
+                seq,
+                run_id: "run".to_owned(),
+                previous_hash: String::new(),
+                payload: keel_audit::AuditPayload {
+                    timestamp_ms: ms,
+                    event: event.to_owned(),
+                    action_id: (event == "kernel.action").then_some(seq),
+                    fields: fields
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                        .collect(),
+                },
+                record_hash: String::new(),
+                mac: String::new(),
+            };
+        let session = |ms: u64, recorded: bool, used: &[&str]| {
+            let manifest = serde_json::json!({
+                "run": {"records_used_grants": recorded},
+                "authority": {
+                    "capabilities": ["push:branch", "push:ref:refs/heads/agent/*", "deny:force-push"],
+                    "egress_hosts": ["pypi.org", "old.example"],
+                },
+            });
+            let mut records = vec![record(
+                0,
+                ms,
+                "kernel.run-admitted",
+                &[("manifest", manifest.to_string())],
+            )];
+            if !used.is_empty() {
+                records.push(record(
+                    1,
+                    ms,
+                    "kernel.action",
+                    &[("used", serde_json::to_string(used).unwrap())],
+                ));
+            }
+            (format!("run-{ms}"), records)
+        };
+        let now = 100 * day;
+        let mut sessions = vec![session(10 * day, false, &[])];
+        // Thirteen recent sessions: pypi.org used once, a branch pushed under
+        // the pattern twice, old.example never.
+        for index in 0..13 {
+            let used: &[&str] = match index {
+                0 => &["egress:pypi.org"],
+                5 | 12 => &["push:branch", "push:ref:refs/heads/agent/fix-1"],
+                _ => &[],
+            };
+            sessions.push(session((80 + index) * day, true, used));
+        }
+        let grants: Vec<String> = [
+            "egress:old.example",
+            "egress:pypi.org",
+            "push:branch",
+            "push:ref:refs/heads/agent/*",
+            "deny:force-push",
+            "egress:never.example",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let (uses, older) = crate::grant_use(&grants, &sessions);
+        assert_eq!(older, 1);
+        let (report, stale) = crate::render_grants(&grants, &uses, older, 0, now);
+        assert_eq!(stale, ["egress:old.example", "egress:pypi.org"], "{report}");
+        assert!(
+            report.contains(
+                "egress:old.example: used in 0 of 13 sessions that admitted it, never used  (stale)"
+            ),
+            "{report}"
+        );
+        assert!(
+            report.contains("push:ref:refs/heads/agent/*: used in 2 of 13"),
+            "{report}"
+        );
+        assert!(
+            report.contains("egress:never.example: no session admitted it"),
+            "{report}"
+        );
+        assert!(
+            report.contains("Not measured, since no action records them: deny:force-push"),
+            "{report}"
+        );
+        assert!(report.contains("1 sessions predate the record"), "{report}");
+        // Thirty days with no use is stale too, even after few sessions.
+        let (uses, _) = crate::grant_use(&grants, &sessions[..3]);
+        let (_, stale) = crate::render_grants(&grants, &uses, 0, 0, 80 * day + 31 * day);
+        assert!(
+            stale.contains(&"egress:pypi.org".to_owned())
+                && stale.contains(&"egress:old.example".to_owned())
+        );
+        let (_, stale) = crate::render_grants(&grants, &uses, 0, 0, 85 * day);
+        assert!(stale.is_empty(), "{stale:?}");
+        assert!(crate::covers(
+            "push:ref:refs/heads/agent/*",
+            "push:ref:refs/heads/agent/x"
+        ));
+        assert!(!crate::covers(
+            "push:ref:refs/heads/agent/*",
+            "push:ref:refs/heads/main"
+        ));
+        assert!(!crate::covers(
+            "push:ref:refs/heads/main",
+            "push:ref:refs/heads/main2"
         ));
     }
 

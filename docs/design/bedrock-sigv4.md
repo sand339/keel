@@ -30,12 +30,12 @@ opposite. Today the guest holds a scoped sentinel. The sentinel is a non-secret 
 that only works through `keel-secrets`, but it is still a credential-shaped object the
 guest can present. A signing proxy removes even that. The guest holds nothing, because
 what travels upstream is a signature over a payload the guest never sees in final form.
-`PLAN.md` §8.2's swap becomes unnecessary and no longer only sufficient.
+The sentinel swap becomes unnecessary and no longer only sufficient.
 
 The work waits because it is a project, and the reason it is a project is
 uncomfortable: it makes the request sanitizer load-bearing.
 
-Hold on to the asymmetry. Under §8.2, a wrong swap scope refuses the request at swap
+Hold on to the asymmetry. Under the sentinel swap, a wrong swap scope refuses the request at swap
 time. A check that runs after sanitization, and independently of it, catches the scope
 mismatch. Under SigV4 there is no second check. The signature covers the payload hash,
 so `keel-secrets` signs whatever the sanitizer produced. Suppose a sanitizer bug leaves
@@ -56,7 +56,7 @@ this:
 | | Track A: `AWS_BEARER_TOKEN_BEDROCK` | Track B: SigV4 signing |
 |---|---|---|
 | Credential shape | `Authorization: Bearer …`, a plain header | derived signing key, four HMAC rounds |
-| §8.2 swap | works verbatim | replaced entirely |
+| Sentinel swap | works verbatim | replaced entirely |
 | Sanitizer role | unchanged (defence in depth) | **load-bearing** |
 | New trusted deps | none | `ring` into `keel-secrets` |
 | Guest holds | a sentinel | nothing |
@@ -204,7 +204,7 @@ and every one must be opaque, non-serializable, and zeroized. The obvious bug is
 derived key held in a plain `Vec<u8>` for the duration of a session because caching it
 by date seemed thrifty.
 
-Audit redaction (§8.2) currently covers sentinel and real forms. Signatures are not
+Audit redaction currently covers sentinel and real forms. Signatures are not
 secret, but the `Authorization` header contains the key id in clear. Redact it with the
 same machinery.
 

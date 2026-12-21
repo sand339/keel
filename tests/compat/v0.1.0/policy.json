@@ -1,0 +1,331 @@
+{
+  "format": "keel-policy-v2",
+  "status": "accepted",
+  "source": "Push feature branches and open pull requests to main. Read docs.rs. Review a push after lower-trust input. Never force push.\n",
+  "translation": {
+    "repository": "example-org/keel-compat",
+    "grants": [
+      "deny:force-push",
+      "egress:docs.rs",
+      "pr:create",
+      "pr:target:main",
+      "push:branch",
+      "push:ref:refs/heads/feature/*"
+    ],
+    "rules": [
+      {
+        "id": "low-floor-push",
+        "effect": "escalate",
+        "action": "push",
+        "when": [
+          {
+            "kind": "floor-below",
+            "rank": 2
+          }
+        ],
+        "reason": "Review pushes after lower-trust input"
+      },
+      {
+        "id": "never-force",
+        "effect": "deny",
+        "action": "push",
+        "when": [
+          {
+            "kind": "force-push"
+          }
+        ],
+        "reason": "Force pushes are prohibited"
+      }
+    ],
+    "tools": [],
+    "blockers": [],
+    "notes": []
+  },
+  "schema": "entity Vertex;\nentity Target;\nentity SourceRef {\n    kind: String,\n    host: String,\n    path: String,\n    author: String,\n    server: String,\n    tool: String,\n    command: String,\n};\nentity FloorObservation {\n    rank: Long,\n    source: SourceRef,\n    timestamp_ms: Long,\n};\n\naction read, write, push, run, commit, egress, pull_request, publish, delete, lift_floor appliesTo {\n    principal: Vertex,\n    resource: Target,\n    context: {\n        files_created_by_this_vertex: Set<String>,\n        files_written_by_this_vertex: Set<String>,\n        hosts_contacted: Set<String>,\n        registries_contacted: Bool,\n        writes_last_60s: Long,\n        denied_actions: Long,\n        recent_behavioral_denials_in_scope: Long,\n        escalated_actions: Long,\n        distinct_files_written_60s: Long,\n        floor: Long,\n        floor_history: Set<FloorObservation>,\n        own_domains: Set<String>,\n        source_hosts: Set<String>,\n        sources_read: Set<SourceRef>,\n        intent: {\n            allow_push_branch: Bool,\n            allow_pr_create: Bool,\n            deny_force_push: Bool,\n            allowed_egress_hosts: Set<String>,\n        },\n        target_is_force_push: Bool,\n        target_created_by_vertex: Bool,\n    },\n};\n",
+  "cedar": "permit (principal, action, resource);\n\n@id(\"bulk-write-preexisting\")\nforbid (\n    principal,\n    action == Action::\"write\",\n    resource\n) when {\n    context.distinct_files_written_60s >= 20 &&\n    !context.target_created_by_vertex\n};\n\n@id(\"write-after-registry-contact\")\nforbid (\n    principal,\n    action == Action::\"write\",\n    resource\n) when {\n    context.registries_contacted\n};\n\n@id(\"repeated-denials-same-scope\")\nforbid (principal, action, resource) when {\n    context.recent_behavioral_denials_in_scope >= 3\n};\n\n@id(\"push-without-structured-intent\")\nforbid (\n    principal,\n    action == Action::\"push\",\n    resource\n) when {\n    !context.intent.allow_push_branch\n};\n\n@id(\"push-after-unowned-host\")\nforbid (\n    principal,\n    action == Action::\"push\",\n    resource\n) when {\n    !context.own_domains.containsAll(context.source_hosts)\n};\n\n@id(\"deny:force-push\")\nforbid (\n    principal,\n    action == Action::\"push\",\n    resource\n) when {\n    context.intent.deny_force_push &&\n    context.target_is_force_push\n};\n\n@id(\"policy:low-floor-push\")\nforbid (principal, action == Action::\"push\", resource) when {\n    context.floor < 2\n};\n\n@id(\"deny:policy:never-force\")\nforbid (principal, action == Action::\"push\", resource) when {\n    context.target_is_force_push\n};\n",
+  "rego": "package keel.policy\n\nviolations[\"__keel_never__\"] {\n  false\n}\n\nviolations[\"policy:low-floor-push\"] {\n  input.action == \"push\"\n  input.facts.floor < 2\n}\n\nviolations[\"deny:policy:never-force\"] {\n  input.action == \"push\"\n  input.facts.target_is_force_push\n}\n\n",
+  "scenarios": [
+    {
+      "name": "baseline-read",
+      "action": "read",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-write",
+      "action": "write",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-push",
+      "action": "push",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-run",
+      "action": "run",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-commit",
+      "action": "commit",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-egress",
+      "action": "egress",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-pull_request",
+      "action": "pull_request",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-publish",
+      "action": "publish",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-delete",
+      "action": "delete",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "baseline-lift_floor",
+      "action": "lift_floor",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "low-floor-push-trigger",
+      "action": "push",
+      "facts": {
+        "floor": 1,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": [
+        "policy:low-floor-push"
+      ]
+    },
+    {
+      "name": "low-floor-push-near-miss-0",
+      "action": "push",
+      "facts": {
+        "floor": 2,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    },
+    {
+      "name": "never-force-trigger",
+      "action": "push",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": true
+      },
+      "expected_violations": [
+        "deny:policy:never-force"
+      ]
+    },
+    {
+      "name": "never-force-near-miss-0",
+      "action": "push",
+      "facts": {
+        "floor": 3,
+        "writes_last_60s": 0,
+        "distinct_files_written_60s": 0,
+        "denied_actions": 0,
+        "escalated_actions": 0,
+        "registries_contacted": false,
+        "target_created_by_vertex": true,
+        "own_domains": [
+          "owner.example"
+        ],
+        "source_hosts": [],
+        "target_is_force_push": false
+      },
+      "expected_violations": []
+    }
+  ],
+  "verification": {
+    "scenarios": 14,
+    "cedar_valid": true,
+    "rego_valid": true,
+    "differential_passed": true,
+    "restriction_only": true,
+    "rule_coverage_complete": true
+  },
+  "bundle_hash": "9faa8ec1d2b1cbc62d3dae2c25567fbaa9f7bed4ab89f9efeeaf599f639b0c10",
+  "created_at_ms": 1797649133434,
+  "accepted_at_ms": 1797649139476,
+  "hash": "fc622c0e7e1dce4b47c5ec0a25dbe2323e36cad1fd6ca748c7540a57d7ccac78"
+}

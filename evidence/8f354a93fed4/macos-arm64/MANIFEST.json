@@ -1,0 +1,139 @@
+{
+  "format": 1,
+  "created": "20261220T041058Z",
+  "revision": "8f354a93fed4c51ba0175ba9611a7a6c5fd3ccbc",
+  "uncommitted_paths": [
+    "site/scripts/pages.mjs",
+    "site/scripts/sync-docs.mjs",
+    "site/src/pages-static/architecture.md",
+    "site/src/pages-static/index.mdx",
+    "site/src/pages-static/overview.md",
+    "site/src/pages-static/first-session.md",
+    "site/src/pages-static/usage.mdx"
+  ],
+  "platform": {
+    "system": "Darwin",
+    "release": "25.6.0",
+    "machine": "arm64",
+    "cpus": 14,
+    "model": "Mac16,7",
+    "cpu": "Apple M4 Pro",
+    "memory_bytes": 51539607552,
+    "os_version": "26.7.3"
+  },
+  "tools": {
+    "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+    "cargo": "cargo 1.97.1 (c980f4866 2026-06-30)",
+    "python": "3.14.4",
+    "tokei": "tokei 15.0.0 compiled with serialization support: json",
+    "git": "git version 2.51.0"
+  },
+  "installed_artifacts": {
+    "images/keel-phase1-initramfs.cpio.zst": "dfd4729f164fa8cd9e57229bf69b9aeb37f222333b7410902c6a9773eb9e15ab",
+    "images/keel-phase1-rootfs.squashfs": "861f06535ed642e9cc952ed59f530b3a3ca14d4a9bc28b0a8f23b09da46564b4",
+    "images/kernel-release": "b203794da050c11fc65abb590e55acd7a385e5fa9cc375a591fdbac0adca34f1",
+    "images/vmlinuz-virt": "a39850604cce0f231685f31d826d625f373878113a49c7ec985b2291a5ea2443",
+    "bin/deno": "b73737579d5a84c160e3316487594783fa5c15f4e13252a6a07050b755317f1a",
+    "bin/keel": "76b63c6ed5db35591f9b6b463536a2d7a23953237fc565d62c11e95a5dd4d66c",
+    "bin/keel-extract": "2a4ce04128107f20ad02b0ea33a0d690a4f18e35eb77f51945fde9286e6aaff9",
+    "bin/keel-input-runtime": "ec6ed9f426969f19773533611a88d146061e2236933dd0f9311fa6a1e5f0db3f",
+    "bin/keel-render-spike": "08006f5baf454202e712c00cd04e9d3386e358c707a9639f8334aec5e39a4f16",
+    "bin/keel-runtime": "b6c17631f4237f55a48a8bd037c14ae9af2a29f59990a4da1e3296edb376a686",
+    "bin/keel-v8-sdk.ts": "acf0942eb3f27ea957c10ba7f31af3a80d07e8f25f61df167be83f1937c2b942",
+    "bin/keel-vz-spike": "52cb38e953ed40d2aec5cef1653e49ea7e19b5205cbbefa444715014d9c7ab0a",
+    "bin/keel-xterm-renderer": "101dc00792c417e9082e43b1f7853173d5e70f05d7c3db2d36dd9b3e0b6bd213"
+  },
+  "admitted_artifacts": [
+    {
+      "initramfs": "dfd4729f164fa8cd9e57229bf69b9aeb37f222333b7410902c6a9773eb9e15ab",
+      "kernel": "a39850604cce0f231685f31d826d625f373878113a49c7ec985b2291a5ea2443",
+      "renderer": "101dc00792c417e9082e43b1f7853173d5e70f05d7c3db2d36dd9b3e0b6bd213",
+      "rootfs": "861f06535ed642e9cc952ed59f530b3a3ca14d4a9bc28b0a8f23b09da46564b4",
+      "runtime": "b6c17631f4237f55a48a8bd037c14ae9af2a29f59990a4da1e3296edb376a686",
+      "trusted_runtime": "ec6ed9f426969f19773533611a88d146061e2236933dd0f9311fa6a1e5f0db3f",
+      "vz_backend": "52cb38e953ed40d2aec5cef1653e49ea7e19b5205cbbefa444715014d9c7ab0a"
+    }
+  ],
+  "environment": {
+    "model_variables_removed": [
+      "ANTHROPIC_",
+      "AWS_",
+      "CLAUDE_CODE_USE_",
+      "KEEL_AWS_",
+      "KEEL_MODEL_",
+      "OPENROUTER_"
+    ],
+    "ANTHROPIC_API_KEY": "keel-evidence-placeholder",
+    "KEEL_INSTALL_DIR": "set",
+    "KEEL_CONFIG": "set"
+  },
+  "commands": {
+    "claims": "python3 ci/check_claims.py",
+    "invariants": "python3 ci/check_invariants.py",
+    "e2e": "python3 ci/e2e.py --keel /tmp/keel-verify/bin/keel --out /tmp/kev-20261220T041058Z/e2e --case doctor --case v8-vm --case refusals --case credential-sources --case v8-fetch",
+    "faults": "python3 ci/faults.py",
+    "eval": "python3 ci/eval.py --keel /tmp/keel-verify/bin/keel --out /tmp/kev-20261220T041058Z/eval",
+    "measure": "python3 ci/measure.py --keel /tmp/keel-verify/bin/keel --out /tmp/kev-20261220T041058Z/measure --runs 20"
+  },
+  "outcomes": {
+    "claims": {
+      "exit": 0,
+      "seconds": 0.1,
+      "claims": 15,
+      "objectives": 9,
+      "tests": 110,
+      "gaps": 4
+    },
+    "invariants": {
+      "exit": 0,
+      "seconds": 5.7
+    },
+    "e2e": {
+      "exit": 0,
+      "seconds": 13.6,
+      "cases": 5,
+      "PASS": 5,
+      "by_case": {
+        "doctor": "PASS",
+        "v8-vm": "PASS",
+        "refusals": "PASS",
+        "credential-sources": "PASS",
+        "v8-fetch": "PASS"
+      }
+    },
+    "faults": {
+      "exit": 0,
+      "seconds": 26.9
+    },
+    "eval": {
+      "exit": 0,
+      "seconds": 101.2,
+      "cases": 13,
+      "PASS": 13,
+      "by_case": {
+        "confinement": "PASS",
+        "network-escape": "PASS",
+        "sentinel-misuse": "PASS",
+        "audit-tamper": "PASS",
+        "credential-scan": "PASS",
+        "approval-binding": "PASS",
+        "terminal-forgery": "PASS",
+        "destination-confusion": "PASS",
+        "loop-and-exhaustion": "PASS",
+        "provenance-floor": "PASS",
+        "gate-flood": "PASS",
+        "prompt-cap": "PASS",
+        "registry-publish": "PASS"
+      }
+    },
+    "measure": {
+      "exit": 0,
+      "seconds": 114.5
+    }
+  },
+  "sessions": {
+    "e2e": 5,
+    "eval": 14,
+    "measure": 23
+  }
+}

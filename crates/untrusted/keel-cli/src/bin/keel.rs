@@ -2,12 +2,13 @@
 
 use keel_audit::{RunKey, inspect_file};
 use keel_cli::{
-    Command, PolicySource, accepted_policy_ledger, apply_session_policy, axes_report,
-    configured_input_runtime, context_report, derive_workspace_egress, doctor,
-    explicit_mux_workspace, fatigue_report, format_enforcement_report, format_floor_status, help,
-    host_default_model, install, install_reaper, launch_runtime, load_floor_status, new_session_id,
-    parse_args, persistent_runtime_operation, reconcile_crashed_sessions, record_accepted_policy,
-    remove_reaper, select_mux_launch, session_directory, session_enforcement_state, sources,
+    Command, PolicySource, accepted_policy_ledger, apply_session_policy, approvals_policy_draft,
+    approvals_report, axes_report, configured_input_runtime, derive_workspace_egress, doctor,
+    explicit_mux_workspace, fatigue_report, format_enforcement_report, format_floor_status,
+    grants_report, help, host_default_model, image_inputs, install, install_reaper, launch_runtime,
+    load_floor_status, new_session_id, parse_args, persistent_runtime_operation,
+    reconcile_crashed_sessions, record_accepted_policy, remove_reaper, restrict_pr_draft,
+    select_mux_launch, session_directory, session_enforcement_state, sources, stale_grants,
     start_persistent_runtime, validate_run_isolation, validate_v8_request_entry,
 };
 use keel_compile::{PolicyArtifact, load_policy_translation, translate_policy_with_claude};
@@ -56,6 +57,20 @@ fn run_export(
     Ok(ExitCode::SUCCESS)
 }
 
+fn report_html(
+    sessions: &[String],
+    out: Option<&std::path::Path>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let page = keel_cli::html::html_report(sessions, unix_time_ms()?)?;
+    if let Some(path) = out {
+        fs::write(path, page)?;
+        eprintln!("wrote {}", path.display());
+    } else {
+        print!("{page}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn print_doctor() -> ExitCode {
     let report = doctor();
     print!("{}", report.output);
@@ -66,12 +81,15 @@ fn print_doctor() -> ExitCode {
     }
 }
 
+fn printed(text: &str) -> ExitCode {
+    println!("{text}");
+    ExitCode::SUCCESS
+}
+
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     match parse_args(env::args_os().skip(1))? {
-        Command::Setup { prebuilt } => {
-            println!("{}", install(prebuilt.as_deref())?);
-            Ok(ExitCode::SUCCESS)
-        }
+        Command::Setup { build_images } => Ok(printed(&install(build_images)?)),
+        Command::ImageInputs => Ok(printed(&image_inputs()?)),
         Command::Reaper { install } => {
             println!(
                 "{}",
@@ -115,10 +133,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             print!("{}", axes_report(&sessions)?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::ReportContext { sessions } => {
-            print!("{}", context_report(&sessions)?);
-            Ok(ExitCode::SUCCESS)
-        }
+        command @ Command::ReportApprovals { .. } => report_approvals(command),
+        Command::ReportGrants { policy, sessions } => report_grants(&policy, &sessions),
+        Command::ReportHtml { sessions, out } => report_html(&sessions, out.as_deref()),
+        command @ (Command::Index | Command::Query { .. }) => session_index(command),
         Command::Export {
             sessions,
             out,
@@ -257,6 +275,9 @@ fn run_harness(mut request: keel_cli::RunRequest) -> Result<ExitCode, Box<dyn st
     if request.policy.is_some() {
         let workspace = env::current_dir()?;
         print!("{}", apply_session_policy(&mut request, &workspace)?);
+    }
+    if let Some(notice) = restrict_pr_draft(&mut request, &env::current_dir()?) {
+        eprint!("{notice}");
     }
     derive_workspace_egress(&mut request, &env::current_dir()?);
     validate_run_isolation(&request)?;
@@ -454,6 +475,9 @@ fn start_mux_tab(
     request.session_id = session_id.map_or_else(new_session_id, str::to_owned);
     if request.policy.is_some() {
         print!("{}", apply_session_policy(&mut request, &workspace)?);
+    }
+    if let Some(notice) = restrict_pr_draft(&mut request, &workspace) {
+        eprint!("{notice}");
     }
     derive_workspace_egress(&mut request, &workspace);
     validate_run_isolation(&request)?;
@@ -745,6 +769,103 @@ fn run_policy_command(command: Command) -> Result<ExitCode, Box<dyn std::error::
         }
         _ => unreachable!("only policy commands reach this function"),
     }
+}
+
+/// Prints the approvals report and, when asked, writes its suggestions as a
+/// policy draft that extends `extend` or starts a new policy.
+fn report_approvals(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let Command::ReportApprovals {
+        sessions,
+        draft,
+        extend,
+        drop_stale,
+    } = command
+    else {
+        unreachable!("only the approvals report reaches this function");
+    };
+    let (sessions, draft, extend) = (&sessions, draft.as_deref(), extend.as_deref());
+    let (report, suggestions) = approvals_report(sessions)?;
+    print!("{report}");
+    let Some(draft) = draft else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let stale = match extend {
+        Some(extend) if drop_stale => stale_grants(extend, sessions, unix_time_ms()?)?,
+        _ => Vec::new(),
+    };
+    if suggestions.is_empty() && stale.is_empty() {
+        println!(
+            "\nNo grant to add or drop; {} not written.",
+            draft.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(artifact) = approvals_policy_draft(
+        &suggestions,
+        extend,
+        &stale,
+        &std::env::current_dir()?,
+        unix_time_ms()?,
+    )?
+    else {
+        println!(
+            "\nThe policy already grants every suggestion; {} not written.",
+            draft.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    };
+    artifact.save(draft)?;
+    print!("\n{}", artifact.review());
+    println!(
+        "Draft written to {}{}\nReview it, then run:\n  keel policy accept {} --hash {} --output POLICY.json",
+        draft.display(),
+        extend.map_or_else(String::new, |path| format!(
+            "; {} is unchanged and stays in force until you accept the draft and use it",
+            path.display()
+        )),
+        shell_path(draft),
+        artifact.hash()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Prints which grants of `policy` the sessions used.
+/// Queries the session index, or rebuilds it and says what it left out
+/// (PLAN D116).
+fn session_index(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    if let Command::Query { sql } = command {
+        print!("{}", keel_cli::index::query_index(&sql)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let summary = keel_cli::index::rebuild_index()?;
+    println!(
+        "indexed {} chains ({} records) into {}",
+        summary.chains,
+        summary.records,
+        summary.path.display()
+    );
+    if summary.skipped > 0 {
+        println!(
+            "skipped {} chains that do not authenticate (older Keel builds sign differently)",
+            summary.skipped
+        );
+    }
+    if summary.unnamed_egress > 0 {
+        println!(
+            "{} executed egress actions name no host: the audit holds only a hash",
+            summary.unnamed_egress
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn report_grants(
+    policy: &std::path::Path,
+    sessions: &[String],
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let (report, _) = grants_report(policy, sessions, unix_time_ms()?)?;
+    print!("{report}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn unix_time_ms() -> Result<u64, Box<dyn std::error::Error>> {

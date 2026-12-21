@@ -1,0 +1,66 @@
+---
+// An icon-only theme switch. Each click moves auto -> light -> dark -> auto.
+// It keeps Starlight's element name and storage key, so Starlight's inline
+// theme script sets the right icon before the page paints.
+import { Icon } from '@astrojs/starlight/components';
+---
+
+<starlight-theme-select>
+	<button type="button" aria-label="Theme: auto" title="Theme: auto">
+		<Icon name="laptop" class="label-icon" size="1.1rem" />
+	</button>
+</starlight-theme-select>
+
+<script is:inline>
+	StarlightThemeProvider.updatePickers();
+</script>
+
+<script>
+	type Theme = 'auto' | 'dark' | 'light';
+	const storageKey = 'starlight-theme';
+	const next: Record<Theme, Theme> = { auto: 'light', light: 'dark', dark: 'auto' };
+
+	const parseTheme = (theme: unknown): Theme =>
+		theme === 'dark' || theme === 'light' ? theme : 'auto';
+	const loadTheme = (): Theme => parseTheme(localStorage.getItem(storageKey));
+	const systemTheme = () =>
+		matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+
+	function apply(theme: Theme): void {
+		StarlightThemeProvider.updatePickers(theme);
+		document.documentElement.dataset.theme = theme === 'auto' ? systemTheme() : theme;
+		localStorage.setItem(storageKey, theme === 'auto' ? '' : theme);
+		document.querySelectorAll('starlight-theme-select button').forEach((button) => {
+			button.setAttribute('aria-label', `Theme: ${theme}`);
+			button.setAttribute('title', `Theme: ${theme}`);
+		});
+	}
+
+	matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+		if (loadTheme() === 'auto') apply('auto');
+	});
+
+	class ThemeToggle extends HTMLElement {
+		constructor() {
+			super();
+			apply(loadTheme());
+			this.querySelector('button')?.addEventListener('click', () => apply(next[loadTheme()]));
+		}
+	}
+	customElements.define('starlight-theme-select', ThemeToggle);
+</script>
+
+<style>
+	button {
+		display: flex;
+		padding: 0.5em;
+		margin: -0.5em;
+		border: 0;
+		background: none;
+		color: var(--sl-color-text-accent);
+		cursor: pointer;
+	}
+	button:hover {
+		color: var(--sl-color-white);
+	}
+</style>

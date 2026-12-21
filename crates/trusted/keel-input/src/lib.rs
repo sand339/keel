@@ -7,14 +7,14 @@ pub use keel_kernel::{
     TeardownCheck, TerminalGate, terminal_gate_channel,
 };
 use keel_kernel::{
-    BrokerReport, EnforcementBoundary, EnforcementState, ExtractionConfig, Gate, KernelBroker,
-    KernelBrokerControl, ModelBudgetLimits, PayloadPolicy, ProvenanceMode, PushInspection,
-    RunResourceEvent,
+    BrokerReport, CappedGate, EnforcementBoundary, EnforcementState, ExtractionConfig, Gate,
+    KernelBroker, KernelBrokerControl, ModelBudgetLimits, PayloadPolicy, ProvenanceMode,
+    PushInspection, RunResourceEvent,
 };
 use keel_policy::{ArtifactHash, StatefulPolicy};
 use keel_provenance::{
     FloorState, IntentFlags, MAX_BUNDLE_BYTES, ModelOutputIndex, PayloadIndex, PersistedMode,
-    SchemaRegistry, Scope, SessionFacts, SourceRef, TaskAdmission, committed_paths,
+    SchemaRegistry, Scope, SessionFacts, SourceRef, TaskAdmission, committed_paths, grant::Grant,
     trusted_git_command,
 };
 use keel_secrets::{
@@ -49,6 +49,9 @@ struct RunRequestView {
     reuse_connections: bool,
     #[serde(default)]
     record_targets: bool,
+    /// At most this many prompts, then refusals; `Some(0)` is unattended.
+    #[serde(default)]
+    max_prompts: Option<u32>,
     #[serde(default)]
     ephemeral_workspace: bool,
     #[serde(default)]
@@ -136,6 +139,7 @@ pub struct RuntimeIntent {
     provenance: ProvenanceMode,
     reuse_connections: bool,
     record_targets: bool,
+    max_prompts: Option<u32>,
     ephemeral_workspace: bool,
     mux: bool,
     isolation: String,
@@ -280,6 +284,7 @@ impl RuntimeIntent {
             state_directory,
             reuse_connections: request.reuse_connections,
             record_targets: request.record_targets,
+            max_prompts: request.max_prompts,
             ephemeral_workspace: request.ephemeral_workspace,
             mux: request.mux,
             isolation: request.isolation,
@@ -356,6 +361,18 @@ impl RuntimeIntent {
                 "record-targets: request hosts and paths are written to the audit log".to_owned(),
             );
         }
+        if self.capabilities.contains("pr:draft") {
+            items.push(
+                "pr:draft: a draft PR to this workspace's origin, from a branch this run pushed \
+                 with no prompt, opens with no prompt; opening one can start the repository's \
+                 pull_request CI workflows"
+                    .to_owned(),
+            );
+        }
+        items.extend(self.max_prompts.map(|limit| match limit {
+            0 => "unattended: no prompts; every action that needs one is refused".to_owned(),
+            limit => format!("max-prompts: {limit}, then every action that needs one is refused"),
+        }));
         items.extend(
             self.credential_sources()
                 .iter()
@@ -457,7 +474,11 @@ impl RuntimeIntent {
         self,
         gate: TerminalGate,
     ) -> Result<RuntimeBroker, String> {
-        self.start_kernel_broker_inner(Some(Box::new(gate)))
+        let gate: Box<dyn Gate> = match self.max_prompts {
+            Some(limit) => Box::new(CappedGate::new(gate, limit)),
+            None => Box::new(gate),
+        };
+        self.start_kernel_broker_inner(Some(gate))
     }
     /// Whether the token ceiling exceeds the default or the run is pinned to a
     /// launcher-named `OpenRouter` model.
@@ -502,6 +523,19 @@ impl RuntimeIntent {
         let allow_git_push = self.capabilities.contains("push:branch") || !push_refs.is_empty();
         let public_workspace = self.capabilities.contains("workspace:public");
         let allow_pr_create = self.capabilities.contains("pr:create");
+        // A workspace the operator called public keeps the PR prompt.
+        let pr_draft_repository = (self.capabilities.contains("pr:draft") && !public_workspace)
+            .then(|| {
+                trusted_git_command()
+                    .arg("-C")
+                    .arg(&source_root)
+                    .args(["config", "--get", "remote.origin.url"])
+                    .output()
+                    .ok()
+                    .and_then(|output| origin_repository(&String::from_utf8_lossy(&output.stdout)))
+                    .map(|repository| repository.to_ascii_lowercase())
+            })
+            .flatten();
         let allow_private_issue_reads = self.capabilities.contains("github:read-private-issues");
         let (connector, git_scope, github_private_repository, redactor) =
             SystemEgressConnector::from_runtime_environment(
@@ -560,6 +594,7 @@ impl RuntimeIntent {
             allowed_egress_hosts: egress_hosts.clone(),
             push_refs,
             pr_targets,
+            pr_draft_repository,
             scope: self.scope.clone(),
         };
         let policy_directory = self.state_directory.join("policy");
@@ -689,6 +724,9 @@ impl RuntimeIntent {
                 "starting_floor": 0,
                 "connection_reuse": self.reuse_connections,
                 "record_targets": self.record_targets,
+                "max_prompts": self.max_prompts,
+                // The audit names the grants that admitted each action (D115).
+                "records_used_grants": true,
                 "ephemeral_workspace": self.ephemeral_workspace,
                 "mux": self.mux,
                 "profile": self.scope.as_ref().map(|_| "scoped"),
@@ -940,41 +978,25 @@ fn parse_capabilities(
     allow: Vec<String>,
     task_authority: &mut bool,
 ) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let mut grants = Vec::new();
+    for capability in allow {
+        let grant = Grant::parse(&capability)
+            .map_err(|error| format!("unsupported runtime capability: {error}"))?;
+        grants.extend(grant.expand());
+    }
+    keel_provenance::grant::validate_set(&grants)?;
     let mut egress_hosts = BTreeSet::new();
     let mut capabilities = BTreeSet::new();
-    for capability in allow {
-        if let Some(host) = capability.strip_prefix("egress:") {
-            egress_hosts.insert(normalize_dns_name(host)?);
-            *task_authority = true;
-        } else if capability
-            .strip_prefix("push:ref:refs/heads/")
-            .or_else(|| capability.strip_prefix("pr:target:"))
-            .is_some_and(valid_ref_scope)
-        {
-            *task_authority = true;
-            capabilities.insert(capability);
-        } else if matches!(
-            capability.as_str(),
-            "push:branch"
-                | "pr:create"
-                | "github:read-private-issues"
-                | "deny:force-push"
-                | "isolation:v8-sandboxed"
-                | "workspace:public"
-                | "workspace:own"
-        ) {
-            *task_authority |= capability != "isolation:v8-sandboxed";
-            capabilities.insert(capability);
-        } else {
-            return Err(format!("unsupported runtime capability: {capability}"));
+    for grant in grants {
+        *task_authority |= grant.needs_task_admission();
+        match grant {
+            Grant::Egress(host) => {
+                egress_hosts.insert(host);
+            }
+            grant => {
+                capabilities.insert(grant.render());
+            }
         }
-    }
-    if capabilities
-        .iter()
-        .any(|capability| capability.starts_with("pr:target:"))
-        && !capabilities.contains("pr:create")
-    {
-        return Err("pr:target narrows pr:create and requires it".to_owned());
     }
     Ok((egress_hosts, capabilities))
 }
@@ -1217,36 +1239,6 @@ fn scoped(capabilities: &BTreeSet<String>, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// A branch scope: Git-safe characters, an optional trailing `*`, no `..`.
-fn valid_ref_scope(scope: &str) -> bool {
-    let body = scope.strip_suffix('*').unwrap_or(scope);
-    !body.is_empty()
-        && scope.len() <= 200
-        && !body.contains("..")
-        && !body.starts_with('/')
-        && body
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.'))
-}
-
-fn normalize_dns_name(host: &str) -> Result<String, String> {
-    let host = host.strip_suffix('.').unwrap_or(host);
-    let valid = !host.is_empty()
-        && host.len() <= 253
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        });
-    if !valid {
-        return Err("egress capability is not a DNS name".to_owned());
-    }
-    Ok(host.to_ascii_lowercase())
-}
 /// Result of routing one byte read from the operator's tty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputEvent {

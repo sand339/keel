@@ -33,6 +33,9 @@ pub struct PullRequestAction {
     pub title: String,
     /// Pull-request body.
     pub body: String,
+    /// Open the pull request as a draft.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
 }
 
 /// Exact GitHub issue selected by an MCP read.
@@ -224,6 +227,10 @@ struct PullRequestInput {
     base: String,
     title: String,
     body: String,
+    /// Open it as a draft. A run admitted with `pr:draft` opens a draft from a
+    /// branch it pushed with no prompt.
+    #[serde(default)]
+    draft: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -403,6 +410,7 @@ impl ProbeServer {
                             base: input.base,
                             title: input.title,
                             body: input.body,
+                            draft: input.draft,
                         },
                         response,
                     })
@@ -810,6 +818,7 @@ mod external_tests {
             base: "main".to_owned(),
             title: "Test change".to_owned(),
             body: "Created by the Keel acceptance test.".to_owned(),
+            draft: false,
         }
     }
 

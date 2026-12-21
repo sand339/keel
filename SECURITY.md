@@ -6,15 +6,27 @@ Keel is not yet a production security product. Its current limitations are docum
 
 ## Supported versions
 
-Keel has no stable release series yet.
-
 | Version | Security support |
 | --- | --- |
+| The latest 1.x release | Fixes ship in the next 1.x release |
 | Current default branch | Best-effort fixes |
-| Older commits, forks, and locally modified builds | Not supported |
+| v0.1.x, older 1.x releases, forks, and locally modified builds | Not supported |
 | Unreleased roadmap or design-note behavior | Not implemented and therefore not supported |
 
-A security fix can require you to update the default branch, rebuild the runtime artifacts, and rerun `keel setup`. Keel makes no promise of patch releases for older revisions.
+Releases are signed source. To take a fix, check out the new release tag, verify it, and rerun `keel setup`. Keel makes no promise of patch releases for older versions. An older release also stops setting up once Alpine drops a package version it pins.
+
+## Guest and dependency patches
+
+The guest image's Alpine packages and kernel are pinned, so a fix published
+upstream does not reach a Keel guest until the pins move. Keel checks the
+pins against Alpine's security database and the Rust dependencies against
+RustSec every week, and refreshes the guest package locks when they are
+behind. A fix that lands this way ships in the next release. Keel promises no
+window between an upstream fix and that release. The steps are in
+[Pinned artifacts](docs/ARTIFACTS.md#guest-patch-cadence).
+
+Between releases, run `python3 ci/guest_advisories.py` in a checkout to see
+which locked guest packages have a published fix.
 
 ## Report a vulnerability
 
@@ -27,8 +39,6 @@ To report a vulnerability, use GitHub's private vulnerability reporting:
 Don't include vulnerability details in a public issue, pull request, discussion, commit message, or shared audit log.
 
 If private vulnerability reporting is unavailable, open a public issue that contains only a request for a private reporting channel. Don't identify the affected component or include reproduction details in that issue.
-
-Before the first public release, repository maintainers enable **Private vulnerability reporting** under **Settings → Code security and analysis**.
 
 ## What to include
 

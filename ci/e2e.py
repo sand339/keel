@@ -63,6 +63,28 @@ def under_script(transcript: Path, command: list[str]) -> list[str]:
     return ["script", "-q", "-e", "-f", "-c", shlex.join(command), str(transcript)]
 
 
+def close_window(pid: int) -> None:
+    """Ends a script(1) session the way closing its terminal window does.
+    script(1) starts its command in a session of its own on the pty, so
+    killing script's process group alone can leave the client running and
+    still attached, and a detached-session case then waits on a client that
+    never left. This kills script's group and the group of each child script
+    started. The supervisor is a child of the client but runs in a process
+    group of its own, so it keeps running."""
+    children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    groups = {pid}
+    for child in children:
+        try:
+            groups.add(os.getpgid(int(child)))
+        except ProcessLookupError:
+            pass
+    for group in groups:
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def clean(raw: bytes) -> str:
     return ANSI.sub("", raw.decode("utf-8", "replace")).replace("\r", "")
 
@@ -287,8 +309,6 @@ def case_claude_reply(suite: Suite) -> Result:
             and record["fields"].get("outcome") == "settled-actual"
         ]
         result.check("model usage was settled from trusted usage", bool(settled))
-        context = [record for record in suite.records(session) if record["event"] == "kernel.model-context"]
-        result.check("the context digest log recorded requests", bool(context))
     return result
 
 
@@ -518,14 +538,17 @@ def case_idle_timeout(suite: Suite) -> Result:
     """A detached persistent session that stays silent past its idle limit
     stops itself through the normal path and records why in its receipt."""
     result = Result("idle-timeout")
-    workspace = suite.workspace("idle-timeout", {})
+    # The idle clock restarts on any guest output, and Claude Code repaints
+    # its progress line while a tool runs, so a model workload made this case
+    # depend on how the model chose to wait. A script that prints once and
+    # then sleeps silently is what the idle limit is about.
+    workspace = suite.workspace("idle-timeout", {"probe.sh": "#!/bin/sh\necho KEEL-IDLE-READY\nsleep 300\n"})
     before = suite.session_names()
     transcript = suite.transcripts / "idle-timeout.typescript"
     started = time.monotonic()
     process = subprocess.Popen(
         under_script(transcript, [
-            str(suite.keel), "run", "--keep-alive", "claude", "-p",
-            "Run `sleep 300` with the Bash tool, then reply DONE.", "--allowedTools", "Bash",
+            str(suite.keel), "run", "--keep-alive", "shell", "probe.sh",
         ]),
         cwd=workspace,
         env=dict(suite.environment, KEEL_IDLE_TIMEOUT_SECS="15"),
@@ -539,13 +562,13 @@ def case_idle_timeout(suite: Suite) -> Result:
     while time.monotonic() < deadline and chain is None:
         for session in suite.sessions_since(before):
             chains = list((suite.state / "sessions" / session).glob("audit-*.ndjson"))
-            if chains and any("settled-actual" in line for line in chains[0].read_text().splitlines()):
+            if chains and transcript.exists() and b"KEEL-IDLE-READY" in transcript.read_bytes():
                 chain = chains[0]
         time.sleep(2)
-    result.check("the persistent session started and called the model", chain is not None)
+    result.check("the persistent session started its workload", chain is not None)
     # Ending the attached client detaches the session; the supervisor and
     # its run are in their own sessions and keep running.
-    os.killpg(process.pid, signal.SIGKILL)
+    close_window(process.pid)
     process.wait()
     if chain is not None:
         session = chain.parent.name
@@ -1102,7 +1125,7 @@ def verify_and_report(suite: Suite, results: list[Result]) -> dict:
             result.check(f"{session} audit verifies ({expected})", expected in line[0], line[0])
     sessions = sorted(verification)
     reports = {}
-    for flag in ("--axes", "--context"):
+    for flag in ("--axes",):
         completed = subprocess.run(
             [str(suite.keel), "report", flag, *sessions], env=suite.environment, capture_output=True, text=True
         )

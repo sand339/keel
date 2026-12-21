@@ -580,6 +580,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -915,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "keel-audit"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-kernel",
  "keel-provenance",
@@ -927,20 +939,22 @@ dependencies = [
 
 [[package]]
 name = "keel-cli"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-audit",
  "keel-compile",
  "keel-input",
+ "keel-policy",
  "keel-provenance",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "keel-compile"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "cedar-policy",
  "keel-provenance",
@@ -952,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "keel-conn"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-kernel",
  "keel-secrets",
@@ -961,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "keel-gitd"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-audit",
  "keel-conn",
@@ -977,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "keel-input"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-audit",
  "keel-kernel",
@@ -992,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "keel-isolate"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1014,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "keel-kernel"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-provenance",
  "nix",
@@ -1024,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "keel-mcp"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-kernel",
  "libc",
@@ -1036,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "keel-policy"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "cedar-policy",
  "keel-audit",
@@ -1049,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "keel-provenance"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1057,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "keel-render"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1066,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "keel-secrets"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "keel-audit",
  "keel-kernel",
@@ -1121,6 +1135,17 @@ name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+
+[[package]]
+name = "libsqlite3-sys"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
 
 [[package]]
 name = "linked-hash-map"
@@ -1483,6 +1508,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1736,6 +1767,19 @@ dependencies = [
  "quote",
  "serde_json",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.44.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
+dependencies = [
+ "bitflags 2.13.1",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "libsqlite3-sys",
+ "smallvec",
 ]
 
 [[package]]
@@ -2320,6 +2364,12 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

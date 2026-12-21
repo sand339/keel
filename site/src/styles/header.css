@@ -1,0 +1,4 @@
+/* The header has no social links. Hide the empty slot and its divider. */
+header .social-icons {
+	display: none;
+}

@@ -96,6 +96,30 @@ fn an_own_workspace_starts_at_rank_two_only_once_admitted() {
         "the acceptance is recorded outside every session"
     );
 
+    // The entry names its format. One without it, as v0.1.x wrote, still
+    // counts; one this build cannot read counts as no acceptance.
+    let entry = fs::read_dir(root.join("state/accepted-heads"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&entry).unwrap()).unwrap();
+    assert_eq!(value["version"], 1);
+    let relation = |value: &serde_json::Value, session: &str| {
+        fs::write(&entry, value.to_string()).unwrap();
+        intent(&request(session)).task_admission().unwrap()
+    };
+    value.as_object_mut().unwrap().remove("version");
+    assert!(relation(&value, "own-v1").contains("unchanged since last accepted"));
+    value["version"] = 2.into();
+    assert!(relation(&value, "own-v2").contains("first acceptance"));
+    value["version"] = 1.into();
+    value["reviewed_by"] = "someone".into();
+    assert!(relation(&value, "own-extra").contains("first acceptance"));
+    value.as_object_mut().unwrap().remove("reviewed_by");
+    assert!(relation(&value, "own-again").contains("unchanged since last accepted"));
+
     let plain = root.join("state/sessions/plain/request.json");
     fs::create_dir_all(plain.parent().unwrap()).unwrap();
     fs::write(

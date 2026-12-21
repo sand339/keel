@@ -19,9 +19,11 @@ pub const BEHAVIORAL_DENIAL_WINDOW_MS: u64 = 15 * 60 * 1_000;
 pub const TRUSTED_CRATE: &str = "keel-provenance";
 
 mod extraction;
+pub mod grant;
 mod lockfile;
 mod payload;
 mod push;
+pub mod reason;
 pub mod registry;
 mod scope;
 
@@ -313,6 +315,10 @@ pub struct IntentFlags {
     pub push_refs: BTreeSet<String>,
     /// Admitted pull-request base branches (`pr:target:`); empty means any.
     pub pr_targets: BTreeSet<String>,
+    /// The origin repository (`owner/name`, lowercase) when `pr:draft` is
+    /// admitted: a draft pull request to it that keeps the contract needs no
+    /// prompt (PLAN D114).
+    pub pr_draft_repository: Option<String>,
     /// A scoped run's declared scope; outside it, egress is refused without
     /// a prompt.
     pub scope: Option<Scope>,
@@ -355,6 +361,11 @@ pub struct SessionFacts {
     pub own_domains: BTreeSet<String>,
     /// Whether the current policy target was created by this vertex.
     pub target_created_by_vertex: bool,
+    /// Branches this run pushed, each `true` while no push to it needed a
+    /// prompt.
+    pub pushed_branches: BTreeMap<String, bool>,
+    /// Draft pull requests this run opened with no prompt.
+    pub draft_prs_opened: u8,
     write_observations: Vec<(u64, String)>,
     write_floors: BTreeMap<String, u8>,
     lifted_floor: Option<u8>,
@@ -381,6 +392,8 @@ impl Default for SessionFacts {
             intent: IntentFlags::default(),
             own_domains: BTreeSet::new(),
             target_created_by_vertex: true,
+            pushed_branches: BTreeMap::new(),
+            draft_prs_opened: 0,
             write_observations: Vec::new(),
             write_floors: BTreeMap::new(),
             lifted_floor: None,
@@ -554,6 +567,9 @@ pub enum PersistedMode {
 /// Durable, non-authoritative floor snapshot keyed to one harness session.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FloorState {
+    /// Snapshot format; a file without it is version 1.
+    #[serde(default = "floor_format")]
+    version: u8,
     session_id: String,
     floor: u8,
     provenance: PersistedMode,
@@ -572,6 +588,7 @@ impl FloorState {
     #[must_use]
     pub fn capture(session_id: &str, provenance: PersistedMode, facts: &SessionFacts) -> Self {
         Self {
+            version: floor_format(),
             session_id: session_id.to_owned(),
             floor: facts.floor,
             provenance,
@@ -693,6 +710,12 @@ impl FloorState {
 
     fn validate(&self, expected_session_id: &str) -> Result<(), ProvenanceError> {
         validate_session_id(expected_session_id)?;
+        if self.version != floor_format() {
+            return Err(ProvenanceError::new(
+                "floor state",
+                format!("snapshot format {} is newer than this Keel", self.version),
+            ));
+        }
         if self.session_id != expected_session_id {
             return Err(ProvenanceError::new(
                 "floor state",
@@ -738,6 +761,10 @@ impl FloorState {
         }
         Ok(())
     }
+}
+
+const fn floor_format() -> u8 {
+    1
 }
 
 fn validate_session_id(session_id: &str) -> Result<(), ProvenanceError> {

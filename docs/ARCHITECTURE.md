@@ -15,7 +15,7 @@ The central rule is that an untrusted component may request authority but may no
 
 ## 2. System overview
 
-![Keel architecture: the workload runs in a microVM with no network device. Untrusted relays carry its requests to the trusted Keel kernel, which approves or denies each effect, and trusted TLS termination adds a credential for one endpoint before the effect reaches an allowed host.](assets/keel-architecture.svg)
+![Keel architecture: the workload runs in a microVM with no network device, or, on macOS only and with an explicit grant, in a lower-assurance host V8 sandbox. Untrusted relays carry its requests to the trusted Keel kernel, which approves or denies each effect, and trusted TLS termination adds a credential for one endpoint before the effect reaches an allowed host.](assets/keel-architecture.svg)
 
 The diagram shows the path of one effect. The trust map below names the crates on each side of the boundary.
 
@@ -83,7 +83,7 @@ An untrusted component can still contain important correctness logic. "Untrusted
 
 ## 4. Trusted crates
 
-Keel keeps the hand-written first-party trusted Rust surface small. CI holds each trusted crate to a line limit that only goes down. If a crate grows past its limit, CI fails until someone raises the limit and gives the reason in the commit. The trusted total, about 20,100 lines, sits under a hard ceiling of 30,000. CI fails when the crates total more than the ceiling, and also when the per-crate limits sum to more than it, so nobody can raise a limit past the ceiling (D98). The `tokei` count includes inline tests and trusted binaries as well as production library code.
+Keel keeps the hand-written first-party trusted Rust surface small. CI holds each trusted crate to a line limit that only goes down. If a crate grows past its limit, CI fails until someone raises the limit and gives the reason in the commit. The trusted total, about 20,900 lines, sits under a hard ceiling of 30,000. CI fails when the crates total more than the ceiling, and also when the per-crate limits sum to more than it, so nobody can raise a limit past the ceiling (D98). The `tokei` count includes inline tests and trusted binaries as well as production library code.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -133,7 +133,7 @@ request
   -> return bounded result
 ~~~
 
-While stamping, the kernel also records whether the action falls inside the operator-admitted **task envelope**. The envelope covers the action's capabilities, its egress hosts, and any `push:ref:` and `pr:target:` branch scopes. The kernel writes the verdict to every audit record for the action. A push or pull request outside a declared branch scope adds a gate-requiring violation. The kernel records the other verdicts in shadow while the action-centric rules in the [provenance design note](design/guest-confinement-attribution-and-turn-provenance.md) are measured.
+While stamping, the kernel also records whether the action falls inside the operator-admitted **task envelope**. The envelope covers the action's capabilities, its egress hosts, and any `push:ref:` and `pr:target:` branch scopes. The kernel writes the verdict to every audit record for the action. Every outside verdict stops the action. A push or pull request outside a declared branch scope adds `intent:push-ref` or `intent:pr-target`. A write (any method but `GET` or `HEAD`) to an admitted package registry adds `intent:registry-write` and needs rank 2, like a publish, because it publishes under whatever token it carries and a compressed upload hides its content from the payload check. npm's advisory lookups, which `npm audit` sends as `POST`, are exempt. The other outside verdicts coincide with an admission, host, or gate-required rule. Nothing is recorded in shadow (D124).
 
 The order matters. An approval cannot make a structurally forbidden operation valid, and an allowed policy rule does not erase a provenance violation. Provenance runs after policy because an action's minimum rank depends on policy's verdict. Egress outside the admitted host set (policy's `intent:egress-host` violation) requires rank 2, and in-intent egress does not. A policy result therefore never removes a rank violation. It only determines which rank applies. Every stage that rejects an action records an audit event, including the loop check.
 
@@ -207,7 +207,7 @@ The microVM has no general-purpose network interface. It sends network intent to
 3. It establishes an allowed connection.
 4. It terminates or originates the relevant TLS session.
 5. It substitutes a real credential only at the authorized boundary.
-6. It accounts for bytes, requests, cost, and session constraints.
+6. It accounts for bytes, requests, model tokens, and session constraints.
 7. It records the result.
 
 The workload sees a sentinel credential, not the real model or service secret.
@@ -260,7 +260,7 @@ Model budgets use a kernel-owned reservation lifecycle. Keel does not treat a co
 
 Four cases commit the full conservative reservation: a failure before that event, a malformed or missing usage record, a non-success response, and any other ambiguous post-send outcome.
 
-If a model request fits only once in-flight reservations settle, the request waits for them. It waits up to 30 seconds and outside the broker lock, instead of being refused. A request that cannot fit even then is refused at once.
+A model request whose input bound would pass the ceiling is refused at once (D104).
 
 Model connections use a ten-minute upstream idle timeout, because a large request can take minutes to produce its first event. Other upstream connections keep ten seconds. Keel writes every terminal transition to the authenticated audit stream.
 
@@ -337,7 +337,7 @@ On the default branch, every pushed file is protected. On other branches, manife
 
 Provenance is conservative metadata, not semantic understanding. Git author text is not authentication. The scalar is session-wide, so it cannot tell when content leaves the model's current context.
 
-Per-turn content-digest provenance remains planned. It would bind influence to the exact model request, and taint could leave only when the corresponding content leaves context. Its first increment is a shadow digest log. Trusted termination digests every block of each model request and complete response. The kernel audits the digests as `kernel.model-context` records, and it describes each digest once per session. `keel report --context` measures the log. Nothing decides on it yet.
+Per-turn provenance is not built. Simulated sessions showed that a finer floor would remove no prompt (D105), and the shadow digest log that measured it was removed (D124). Older audit chains still carry its `kernel.model-context` records, which the verifier reads like any other record.
 
 ## 11. Trusted input and rendering
 
@@ -368,6 +368,10 @@ A pending gate also has a bounded lifecycle. When the 4-minute-45-second kernel 
 
 The operator's decision does not hold the broker's state. The kernel runs every check up to the gate under the broker lock. It then releases the lock and waits holding only the gate's own lock, which serializes prompts. Meanwhile, traffic that needs no decision and in-flight model and response accounting continue. After the decision, the kernel re-derives the action's reasons against the session as it then stands. It refuses the approval if any reason was not on the operator's screen. For example, another request may have lowered the floor during the wait.
 
+A run admitted with `--max-prompts N` or `--unattended` (N = 0) wraps the trusted gate in a `CappedGate` (D113). After N prompts, and for any scope that already carries `repeated-denials-same-scope`, the gate refuses with no prompt and reports `prompt-cap` as its authority. The kernel records that refusal as unavailable with a resource origin, so it adds to no repeated-behavior count. A floor lift is the operator's own request and is never capped. The cap only takes prompts away, so it needs no admission. The manifest records it and the admission screen lists it.
+
+A pull request always needs the operator, except under `pr:draft` (D114). Then a draft PR to the workspace origin, from a branch this run pushed with no prompt, to a `pr:target:` base, with a bounded title and body whose links name only admitted hosts, and at most three per run, drops `admission:pr-create`, `kernel:gate-required`, and `kernel:minimum-rank`. The effect permit binds `draft`, so the request that leaves is the draft that was allowed. The launcher keeps `pr:draft` only for an origin that an anonymous read shows is private.
+
 The persistent mux is a usability layer. Its tab UI and terminal painting do not make authorization decisions. The trusted supervisor accepts attachment input only from a peer in its controlling terminal's foreground process group. Background and terminal-less socket clients cannot enter secure-attention mode.
 
 ## 12. Audit and session state
@@ -387,17 +391,23 @@ An `executed` action means that the kernel authorized it, not that it completed.
 
 The verifier reports a sealed complete stream separately from an authenticated but unsealed prefix. A partial final record, as a writer killed mid-record leaves, ends the authenticated prefix and is reported as truncated. The verifier names the retired signature format instead of treating it as generic corruption. Gate events state whether a trusted operator prompt was actually presented, and deny-only decisions do not count as prompt fatigue.
 
-By default, an action commits to its exact target with a hash. A run admitted with `--record-targets` also writes each network action's method, host, port, and query-free path in plain text, through the same redactor, for incident response. Denial events also record the typed origin, the opaque canonical-scope digest, whether the denial counted toward repeated-behavior review, and the recent same-scope count. Model reservation events name their run-local reservation and terminal outcome (`released-unsent`, `settled-actual`, `committed-observed`, `committed-conservative`, or `overrun`). They record no response content.
+By default, an action commits to its exact target with a hash. The one exception is an egress gate the operator answered at a prompt (approve, grant, or deny): its event also records `gate_host`, the host and port with no path or query, so `keel report --approvals` can name hosts approved in every session (D109). A gated action whose every reason a standing grant could answer also records `want`: the grants, in normal form, that would have admitted it with no prompt (`egress:HOST`, `push:ref:refs/heads/BRANCH`, or `pr:create` with `pr:target:BASE`). Only names the grant parser accepts are written, and an action with any prompt-only or never reason records none (D111). A refusal the runtime makes on the operator's behalf (shutdown, a prompt already pending, untrusted input) is recorded as unavailable, not as an operator denial. A run admitted with `--record-targets` also writes each network action's method, host, port, and query-free path in plain text, through the same redactor, for incident response. Denial events also record the typed origin, the opaque canonical-scope digest, whether the denial counted toward repeated-behavior review, and the recent same-scope count. Model reservation events name their run-local reservation and terminal outcome (`released-unsent`, `settled-actual`, `committed-observed`, `committed-conservative`, or `overrun`). They record no response content.
 
 The audit design provides local tamper evidence relative to the key and verifier. It is not remote attestation, and it cannot prove that a compromised host recorded reality. Every run that opens a chain ends with a signed teardown receipt, from its supervisor or from the run itself. A crashed supervisor leaves none, and crash recovery records are unsigned observations.
 
 ### Guest event stream
 
-In a microVM run, the guest's PID 1 also streams its own account of the run over a dedicated vsock port. The stream carries process execs and exits from the kernel's process-events connector, and file writes from fanotify on the workload's writable mounts. The VM backend (VZ or Cloud Hypervisor) stamps each bounded, validated line with host time. It appends the line to `guest-*.ndjson`, the one session file that the trusted launcher lets the untrusted runtime write. These events are guest claims. They are outside the audit chain, and they never reach a decision. `keel export` joins them with the authenticated audit chain into OpenTelemetry traces.
+In a microVM run, the guest's PID 1 also streams its own account of the run over a dedicated vsock port. The stream carries process execs and exits from the kernel's process-events connector, file writes from fanotify on the workload's writable mounts, and tool calls that Claude Code's managed hooks send to a datagram socket that PID 1 owns. The VM backend (VZ or Cloud Hypervisor) stamps each bounded, validated line with host time. It appends the line to `guest-*.ndjson`, the one session file that the trusted launcher lets the untrusted runtime write. These events are guest claims. They are outside the audit chain, and they never reach a decision. `keel export` joins them with the authenticated audit chain into OpenTelemetry traces, and links each action to the tool call open when it began. `keel index` copies both into a disposable SQLite file for queries across sessions (D116). `keel report --html` writes a session's authenticated chains as one static page with no script, and refuses a chain that fails authentication (D127).
 
 ### Session state
 
 Session state also records enforcement boundaries, provenance floors, budgets, runtime identity, and continuation metadata. The session directory is not a trusted namespace, so a new run does not use unsigned continuation metadata as authority. It starts with a conservative untrusted-workspace observation.
+
+### Persisted formats
+
+Every file Keel persists names its format version, and a file without one is version 1, as every v0.1.x file is. A reader refuses or skips a version it does not know rather than misread it (D120). The audit chain names its format in the signed fields of its first record, and the verifier reads it before checking that record. Readers of evidence (audit records, admission manifests, guest events, recovery records, `floor.json`) ignore fields they do not know: the fields are signed or advisory, and a report that knows them still sees them. Readers of authority-bearing input refuse an unknown field, because dropping a restriction a newer Keel added would grant more than the operator accepted. These are the policy and session-policy artifacts, the credential sources file, the install configuration, and the accepted-heads ledger, where an unreadable entry counts as no acceptance (D121). The teardown receipt also refuses unknown fields, because its signature covers a fixed field set.
+
+An accepted policy keeps the Cedar schema text it was accepted under. Trusted `keel-policy` evaluates it under the built-in schema, and loads it only if that text is listed in `crates/trusted/keel-policy/policy/released-schemas.sha256`, so the schema can grow without invalidating accepted policies. A new context attribute must be optional (D119). `tests/compat/` holds artifacts from each release, and [`compat.rs`](../crates/untrusted/keel-cli/tests/compat.rs) requires the current build to read every one with the result that release gave.
 
 ## 13. Run lifecycle
 
@@ -405,7 +415,7 @@ A run goes through these steps:
 
 1. Resolve configuration and pinned runtime artifacts.
 2. Select an isolation profile, workspace, harness, policy, and provider.
-3. Suggest registry hosts from manifests and lockfiles and obtain trusted task admission for the exact declared authority, including the exact model token and cost ceilings. Values above the kernel defaults require admission. Lower values narrow authority.
+3. Suggest registry hosts from manifests and lockfiles and obtain trusted task admission for the exact declared authority, including the exact model token ceiling. Values above the kernel defaults require admission. Lower values narrow authority.
 4. Create session state, audit material, relays, and the isolation boundary.
 5. Run the workload while mediating protected actions.
 6. Detach, continue, or request a cooperative stop, according to the mux and run options. A persistent stop returns only after the supervisor's signed teardown receipt is durable. It reports an unmet check or a forced fallback as failure.
@@ -499,7 +509,7 @@ Planned:
 
 - exclusive custody of the staged boot images (a same-user process can race the copy)
 - a receipt from a crashed supervisor
-- host V8 on Linux, ARM64 Linux on real hardware, and Linux and VM runs in CI
+- host V8 on Linux, ARM64 Linux on real hardware, and live-model runs in CI
 - a distributed evaluation and reinforcement-learning substrate
 - stronger packaging, release reproducibility, and evaluation evidence
 

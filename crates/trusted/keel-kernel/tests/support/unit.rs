@@ -2087,6 +2087,65 @@ fn decrypted_model_endpoint_denial_is_audited_before_upstream_bytes() {
 }
 
 #[test]
+fn a_model_host_control_path_is_refused_without_a_prompt() {
+    use std::{
+        io::{Read as _, Write as _},
+        net::{Ipv4Addr, TcpListener},
+        os::unix::net::UnixStream,
+    };
+
+    // D110: `egress:model-endpoint` is in the never tier, so the gate is never
+    // asked. The gate denies, so a regression fails fast instead of waiting
+    // on the upstream.
+    struct CountingDenier(Arc<std::sync::atomic::AtomicUsize>);
+    impl Gate for CountingDenier {
+        fn decide(&mut self, _: GateRequest<'_>) -> GateDecision {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            GateDecision::Deny
+        }
+        fn authority(&self) -> &'static str {
+            "operator"
+        }
+    }
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("upstream listener");
+    let gate = CountingDenier(Arc::clone(&asked));
+    let broker = KernelBroker::spawn_with_audit_and_gate(
+        "model-endpoint-no-prompt".to_owned(),
+        ["api.anthropic.com".to_owned()].into_iter().collect(),
+        BTreeSet::new(),
+        Box::new(TestConnector {
+            address: listener.local_addr().expect("upstream address"),
+            observed_method: "POST",
+            observed_path: "/v1/files",
+            // Budget metadata is present, so only the endpoint rule can refuse.
+            model_budget: Some(ModelBudgetRequest {
+                input_tokens_upper_bound: 1,
+                max_output_tokens: 1,
+            }),
+        }),
+        Box::new(DiscardAudit),
+        Box::new(gate),
+    )
+    .expect("broker");
+    let mut client = UnixStream::connect(broker.socket_path()).expect("broker connection");
+    client.write_all(b"KEEL-EGRESS-V2\0").expect("marker");
+    client
+        .write_all(&u16::to_be_bytes(17))
+        .expect("host length");
+    client.write_all(b"api.anthropic.com").expect("host");
+    client.write_all(&443_u16.to_be_bytes()).expect("port");
+    client.write_all(&[2]).expect("method");
+    client.flush().expect("request flush");
+    let mut tunneled = Vec::new();
+    client.read_to_end(&mut tunneled).expect("tunnel close");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let report = broker.shutdown().expect("broker shutdown");
+    assert_eq!(report.denied_actions, 1);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
 fn exhausted_model_budget_is_audited_before_upstream_bytes() {
     use std::{
         io::{Read as _, Write as _},
@@ -2175,6 +2234,7 @@ fn task_envelope_classifies_pushes_prs_and_egress() {
             "api.anthropic.com".to_owned(),
             "repo1.maven.org".to_owned(),
             "sum.golang.org".to_owned(),
+            "registry.npmjs.org".to_owned(),
         ]
         .into_iter()
         .collect(),
@@ -2265,6 +2325,47 @@ fn task_envelope_classifies_pushes_prs_and_egress() {
         verdict(&egress("api.anthropic.com", "POST"), &intent),
         IntentVerdict::Inside
     );
+    // D124: npm's advisory lookups are POSTs that publish nothing.
+    let at = |host: &str, method: &str, path: &str| Asserted {
+        class: ActionClass::Egress,
+        target: Target::Network {
+            host: host.to_owned(),
+            port: 443,
+            method: method.to_owned(),
+            path: path.to_owned(),
+        },
+        declared_cost: None,
+    };
+    for path in [
+        "/-/npm/v1/security/advisories/bulk",
+        "/-/npm/v1/security/audits/quick?x=1",
+    ] {
+        assert_eq!(
+            verdict(&at("registry.npmjs.org", "POST", path), &intent),
+            IntentVerdict::Inside,
+            "{path}"
+        );
+    }
+    for (host, method, path) in [
+        (
+            "registry.npmjs.org",
+            "PUT",
+            "/-/npm/v1/security/advisories/bulk",
+        ),
+        ("registry.npmjs.org", "PUT", "/left-pad"),
+        (
+            "registry.npmjs.org",
+            "POST",
+            "/-/npm/v1/security/advisories/bulk/x",
+        ),
+        ("crates.io", "POST", "/-/npm/v1/security/advisories/bulk"),
+    ] {
+        assert_eq!(
+            verdict(&at(host, method, path), &intent),
+            IntentVerdict::Outside("registry-write"),
+            "{host} {method} {path}"
+        );
+    }
     assert_eq!(
         verdict(&egress("paste.example", "POST"), &intent),
         IntentVerdict::Outside("egress-host")
@@ -3302,4 +3403,569 @@ fn a_slowly_dripped_request_frame_hits_its_deadline() {
         dripper.join().unwrap(),
         "the connection was closed on the client"
     );
+}
+
+#[test]
+fn a_gated_action_names_the_grant_that_would_admit_it() {
+    let action = |asserted: Asserted| Action {
+        asserted,
+        ..stamped_action(1, "unused")
+    };
+    let rules = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let egress = action(Asserted {
+        class: ActionClass::Egress,
+        target: Target::Network {
+            host: "docs.rs".to_owned(),
+            port: 443,
+            method: "GET".to_owned(),
+            path: "/serde/?q=secret".to_owned(),
+        },
+        declared_cost: None,
+    });
+    let push = action(Asserted {
+        class: ActionClass::GitPush,
+        target: Target::Git {
+            remote: "https://github.com/owner/repo".to_owned(),
+            refs: vec!["refs/heads/agent/fix".to_owned(), "refs/tags/v1".to_owned()],
+            is_force: false,
+            is_default_branch: false,
+            touches_manifest: false,
+            manifest_diff: None,
+        },
+        declared_cost: None,
+    });
+    let unadmitted = rules(&[
+        EGRESS_HOST_RULE,
+        ADMISSION_EGRESS_RULE,
+        "kernel:minimum-rank",
+    ]);
+    assert_eq!(
+        super::wanted_grants(&egress, &unadmitted),
+        ["egress:docs.rs"]
+    );
+    assert_eq!(
+        super::wanted_grants(&push, &rules(&["admission:git-push"])),
+        ["push:branch", "push:ref:refs/heads/agent/fix"]
+    );
+    // A reason no grant can answer leaves nothing to suggest.
+    let leaking = rules(&[EGRESS_HOST_RULE, "payload:flow"]);
+    assert!(super::wanted_grants(&egress, &leaking).is_empty());
+    assert!(super::wanted_grants(&egress, &rules(&["kernel:minimum-rank"])).is_empty());
+    assert!(super::wanted_grants(&egress, &[]).is_empty());
+    // A name the grant parser refuses never reaches the audit.
+    let hostile = action(Asserted {
+        class: ActionClass::Egress,
+        target: Target::Network {
+            host: "evil\u{1b}[2J.example".to_owned(),
+            port: 443,
+            method: "GET".to_owned(),
+            path: "/".to_owned(),
+        },
+        declared_cost: None,
+    });
+    assert!(super::wanted_grants(&hostile, &unadmitted).is_empty());
+}
+
+#[test]
+fn a_prompt_cap_refuses_past_its_limit_and_for_repeated_denials() {
+    struct OperatorDenier(usize);
+    impl Gate for OperatorDenier {
+        fn decide(&mut self, _: GateRequest<'_>) -> GateDecision {
+            self.0 += 1;
+            GateDecision::Deny
+        }
+        fn authority(&self) -> &'static str {
+            "operator"
+        }
+    }
+    let mut kernel = Kernel::new(
+        registry(),
+        SessionState::new(40, 10).expect("session"),
+        ScopeAwareReview,
+        "capped",
+    )
+    .expect("kernel");
+    let mut gate = super::CappedGate::new(OperatorDenier(0), 5);
+    let (mut injector, mut executor, mut audit) =
+        (Harness::default(), Harness::default(), Harness::default());
+    let mut write = |path: &str, gate: &mut super::CappedGate<OperatorDenier>| {
+        let action = Asserted {
+            class: ActionClass::WriteWorkspace,
+            target: Target::Workspace {
+                path: path.to_owned(),
+            },
+            declared_cost: None,
+        };
+        let result = kernel.process(
+            "workspace",
+            "vertex-1",
+            action,
+            gate,
+            &mut injector,
+            &mut executor,
+            &mut audit,
+        );
+        assert_eq!(result, Err(KernelError::GateDenied));
+        let telemetry = audit.audit.last().and_then(|event| event.gate.clone());
+        let telemetry = telemetry.expect("gate telemetry");
+        (telemetry.authority, telemetry.prompt_presented)
+    };
+    // Three denials of one scope, then that scope is refused unasked.
+    for _ in 0..3 {
+        assert_eq!(write("same.txt", &mut gate), ("operator", true));
+    }
+    for _ in 0..4 {
+        assert_eq!(write("same.txt", &mut gate), ("prompt-cap", false));
+    }
+    assert_eq!(gate.inner().0, 3);
+    // Other scopes use the rest of the cap, then are refused unasked.
+    assert_eq!(write("a.txt", &mut gate), ("operator", true));
+    assert_eq!(write("b.txt", &mut gate), ("operator", true));
+    for path in ["c.txt", "d.txt", "e.txt"] {
+        assert_eq!(write(path, &mut gate), ("prompt-cap", false));
+    }
+    assert_eq!(gate.inner().0, 5);
+    // A capped refusal is not the operator's: it adds to no same-scope count.
+    let denials: Vec<_> = audit
+        .audit
+        .iter()
+        .filter_map(|event| event.denial)
+        .map(|denial| (denial.origin, denial.counted_for_repeated_review))
+        .collect();
+    assert_eq!(denials.len(), 12);
+    assert!(
+        denials[3..7]
+            .iter()
+            .chain(&denials[9..])
+            .all(|denial| *denial == (DenialOrigin::Resource, false))
+    );
+}
+
+#[test]
+fn an_unattended_gate_never_prompts_but_a_floor_lift_still_reaches_the_operator() {
+    let mut gate = super::CappedGate::new(
+        Harness {
+            gate_decision: Some(GateDecision::Approve),
+            ..Harness::default()
+        },
+        0,
+    );
+    let egress = stamped_action(1, "unused");
+    let request = |action| GateRequest {
+        action,
+        violations: &[],
+        floor_history: &[],
+        cancelled: None,
+    };
+    assert_eq!(gate.decide(request(&egress)), GateDecision::Unavailable);
+    assert_eq!(gate.authority(), "prompt-cap");
+    let lift = Action {
+        asserted: Asserted {
+            class: ActionClass::LiftFloor,
+            ..egress.asserted.clone()
+        },
+        ..egress.clone()
+    };
+    assert_eq!(gate.decide(request(&lift)), GateDecision::Approve);
+    assert_ne!(gate.authority(), "prompt-cap");
+}
+
+fn draft_pr(head: &str, base: &str, draft: bool, body: &str) -> Action {
+    Action {
+        asserted: Asserted {
+            class: ActionClass::PullRequest,
+            target: Target::External {
+                service: "github".to_owned(),
+                recipient: "Acme/Widget".to_owned(),
+                operation: "create-pull-request".to_owned(),
+                detail: serde_json::json!({
+                    "title": "Fix the parser",
+                    "head": head,
+                    "base": base,
+                    "body": body,
+                    "draft": draft,
+                })
+                .to_string(),
+            },
+            declared_cost: None,
+        },
+        ..stamped_action(1, "unused")
+    }
+}
+
+fn draft_facts() -> SessionFacts {
+    let mut facts = SessionFacts::default();
+    facts.floor = 0;
+    facts.intent.allow_pr_create = true;
+    facts.intent.pr_targets = ["main".to_owned()].into();
+    facts.intent.pr_draft_repository = Some("acme/widget".to_owned());
+    facts.intent.allowed_egress_hosts = ["docs.rs".to_owned()].into();
+    facts.pushed_branches = [
+        ("agent/fix".to_owned(), true),
+        ("agent/old".to_owned(), false),
+    ]
+    .into();
+    facts
+}
+
+#[test]
+fn a_draft_pr_opens_unasked_only_while_every_clause_holds() {
+    let facts = draft_facts();
+    let contract = |action: &Action, facts: &SessionFacts| super::draft_pr_contract(action, facts);
+    let fine = draft_pr(
+        "agent/fix",
+        "main",
+        true,
+        "See https://docs.rs/serde and https://github.com/acme/widget/issues/4.",
+    );
+    assert_eq!(contract(&fine, &facts), Some(Ok(())));
+    // Without pr:draft the contract does not apply at all.
+    let mut plain = facts.clone();
+    plain.intent.pr_draft_repository = None;
+    assert_eq!(contract(&fine, &plain), None);
+    let failing =
+        |action: Action, facts: &SessionFacts| contract(&action, facts).and_then(Result::err);
+    let mut other = facts.clone();
+    other.intent.pr_draft_repository = Some("acme/other".to_owned());
+    assert!(failing(fine.clone(), &other).is_some_and(|clause| clause.contains("origin")));
+    assert!(failing(draft_pr("fork:agent/fix", "main", true, ""), &facts).is_some());
+    assert!(
+        failing(draft_pr("agent/new", "main", true, ""), &facts)
+            .is_some_and(|c| c.contains("push"))
+    );
+    assert!(
+        failing(draft_pr("agent/old", "main", true, ""), &facts)
+            .is_some_and(|c| c.contains("push"))
+    );
+    assert!(
+        failing(draft_pr("agent/fix", "release", true, ""), &facts)
+            .is_some_and(|c| c.contains("pr:target"))
+    );
+    assert!(
+        failing(draft_pr("agent/fix", "main", false, ""), &facts)
+            .is_some_and(|c| c.contains("draft"))
+    );
+    assert!(
+        failing(
+            draft_pr("agent/fix", "main", true, &"x".repeat(4097)),
+            &facts
+        )
+        .is_some()
+    );
+    for body in [
+        "![](https://evil.example/p.png)",
+        "<img src=//evil.example/p.png>",
+        "https:///evil.example/",
+        "https://github.com@evil.example/",
+        "https://github.com%2eevil.example/",
+        "https://github.com:443@evil.example/",
+        "//%65vil.example/",
+        "https:\\\\evil.example\\",
+        "https://ＥＶＩＬ.example/",
+        "https&#58;//evil.example",
+        "HTTPS://EVIL.EXAMPLE/",
+        // Found in review: named references, raw HTML, images on any host,
+        // slashless schemes, and bare autolinks.
+        "![x](https:&sol;&sol;evil.example/p.png?d=SECRET)",
+        "<img src=\"https:&sol;&sol;evil.example/p.png\">",
+        "&bsol;&bsol;evil.example",
+        "<a href=\"https:/\t/evil.example\">x</a>",
+        "[x](http:evil.example/?d=S)",
+        "see www.evil.example/?d=S",
+        "![logo](https://github.com/acme/widget/logo.png)",
+    ] {
+        assert!(
+            failing(draft_pr("agent/fix", "main", true, body), &facts)
+                .is_some_and(|c| c.contains("link")),
+            "{body}"
+        );
+    }
+    let mut spent = facts.clone();
+    spent.draft_prs_opened = 3;
+    assert!(failing(fine, &spent).is_some_and(|clause| clause.contains("three")));
+}
+
+#[test]
+fn a_gated_push_taints_its_branches() {
+    let mut facts = SessionFacts::default();
+    let push = |branch: &str| Action {
+        asserted: Asserted {
+            class: ActionClass::GitPush,
+            target: Target::Git {
+                remote: "https://github.com/acme/widget".to_owned(),
+                refs: vec![format!("refs/heads/{branch}"), "refs/tags/v1".to_owned()],
+                is_force: false,
+                is_default_branch: false,
+                touches_manifest: false,
+                manifest_diff: None,
+            },
+            declared_cost: None,
+        },
+        ..stamped_action(1, "unused")
+    };
+    // An ungated push counts only once its report says it landed.
+    super::observe_effect(&mut facts, &push("agent/fix"), false);
+    assert!(facts.pushed_branches.is_empty());
+    super::observe_effect(&mut facts, &push("agent/gated"), true);
+    assert_eq!(facts.pushed_branches.get("agent/gated"), Some(&false));
+    assert!(!facts.pushed_branches.contains_key("v1"));
+    assert_eq!(
+        super::pushed_branches(&push("agent/fix").asserted.target),
+        ["agent/fix"]
+    );
+}
+
+#[test]
+fn a_draft_pr_under_its_contract_is_allowed_with_no_prompt_and_bound_as_a_draft() {
+    struct CountingDenier(Arc<std::sync::atomic::AtomicUsize>);
+    impl Gate for CountingDenier {
+        fn decide(&mut self, _: GateRequest<'_>) -> GateDecision {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            GateDecision::Deny
+        }
+        fn authority(&self) -> &'static str {
+            "operator"
+        }
+    }
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut state = BrokerState::new(
+        "draft-pr".to_owned(),
+        ["api.github.com".to_owned()].into_iter().collect(),
+        [
+            "pr:create".to_owned(),
+            "pr:draft".to_owned(),
+            "pr:target:main".to_owned(),
+        ]
+        .into_iter()
+        .collect(),
+        "api.anthropic.com".to_owned(),
+        draft_facts(),
+        ProvenanceMode::Floor,
+        Box::new(Allow),
+        Box::new(TestConnector {
+            address: "127.0.0.1:9".parse().expect("socket address"),
+            observed_method: "POST",
+            observed_path: "/repos/Acme/Widget/pulls",
+            model_budget: None,
+        }),
+        Box::new(DiscardAudit),
+        Box::new(CountingDenier(Arc::clone(&asked))),
+        ModelBudgetLimits::default(),
+    )
+    .expect("broker state");
+    let target = EgressAuthorizationTarget {
+        host: "api.github.com".to_owned(),
+        port: 443,
+    };
+    let body = |draft: bool| {
+        let mut body = serde_json::json!({
+            "title": "Fix the parser",
+            "head": "agent/fix",
+            "base": "main",
+            "body": "Fixes it.",
+        });
+        if draft {
+            body["draft"] = serde_json::Value::Bool(true);
+        }
+        sha256(&serde_json::to_vec(&body).expect("body"))
+    };
+    let Action { asserted, .. } = draft_pr("agent/fix", "main", true, "Fixes it.");
+    assert_eq!(state.authorize_external(asserted), EXTERNAL_ALLOWED);
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no prompt"
+    );
+    // The request that leaves must be the draft that was allowed.
+    let path = "/repos/Acme/Widget/pulls";
+    assert!(
+        state
+            .authorize_http(&target, "POST", path, body(false), None)
+            .is_err()
+    );
+    assert!(
+        state
+            .authorize_http(&target, "POST", path, body(true), None)
+            .is_ok()
+    );
+    // A failing clause goes to the operator, who here denies it.
+    let Action { asserted, .. } =
+        draft_pr("agent/fix", "main", true, "![](https://evil.example/x.png)");
+    assert_eq!(state.authorize_external(asserted), super::EXTERNAL_DENIED);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let Action { asserted, .. } = draft_pr("agent/fix", "main", false, "Fixes it.");
+    assert_eq!(state.authorize_external(asserted), super::EXTERNAL_DENIED);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // The slot is taken when the draft is begun: two more pass, then the
+    // fourth goes to the operator.
+    for expected in [
+        super::EXTERNAL_ALLOWED,
+        super::EXTERNAL_ALLOWED,
+        super::EXTERNAL_DENIED,
+    ] {
+        let Action { asserted, .. } = draft_pr("agent/fix", "main", true, "Fixes it.");
+        assert_eq!(state.authorize_external(asserted), expected);
+    }
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+#[test]
+fn an_ungated_executed_action_names_the_grants_that_admitted_it() {
+    use super::{AuditOutcome, IntentVerdict, used_grants};
+    let inside = |mut action: Action| {
+        action.stamped.intent = IntentVerdict::Inside;
+        action
+    };
+    let egress = inside(Action {
+        asserted: Asserted {
+            class: ActionClass::Egress,
+            target: Target::Network {
+                host: "docs.rs".to_owned(),
+                port: 443,
+                method: "GET".to_owned(),
+                path: "/serde?q=private".to_owned(),
+            },
+            declared_cost: None,
+        },
+        ..stamped_action(1, "unused")
+    });
+    assert_eq!(
+        used_grants(&egress, AuditOutcome::Executed, false),
+        ["egress:docs.rs"]
+    );
+    // Not when a gate decided it, not before it ran, not outside the envelope.
+    assert!(used_grants(&egress, AuditOutcome::Executed, true).is_empty());
+    assert!(used_grants(&egress, AuditOutcome::Attempted, false).is_empty());
+    let mut outside = egress.clone();
+    outside.stamped.intent = IntentVerdict::Outside("egress-host");
+    assert!(used_grants(&outside, AuditOutcome::Executed, false).is_empty());
+    let pr = inside(draft_pr("agent/fix", "main", true, ""));
+    assert_eq!(
+        used_grants(&pr, AuditOutcome::Executed, false),
+        ["pr:create", "pr:target:main", "pr:draft"]
+    );
+}
+
+#[test]
+fn only_a_completed_ungated_push_lets_its_branch_open_a_draft() {
+    let mut state = BrokerState::new(
+        "pushed-branches".to_owned(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        "api.anthropic.com".to_owned(),
+        SessionFacts::default(),
+        ProvenanceMode::Floor,
+        Box::new(Allow),
+        Box::new(TestConnector {
+            address: "127.0.0.1:9".parse().expect("socket address"),
+            observed_method: "POST",
+            observed_path: "/",
+            model_budget: None,
+        }),
+        Box::new(DiscardAudit),
+        Box::new(Harness::default()),
+        ModelBudgetLimits::default(),
+    )
+    .expect("broker state");
+    for (id, branch) in [
+        (1, "landed"),
+        (2, "rejected"),
+        (3, "silent"),
+        (4, "tainted"),
+    ] {
+        state.unreported_pushes.insert(id);
+        state.ungated_pushes.insert(id, vec![branch.to_owned()]);
+    }
+    state
+        .kernel
+        .session
+        .facts
+        .pushed_branches
+        .insert("tainted".to_owned(), false);
+    let report = |action_id, completed| super::GitOutcomeReport {
+        action_id,
+        completed,
+    };
+    assert!(state.accept_git_report(&report(1, true)));
+    assert!(state.accept_git_report(&report(2, false)));
+    assert!(state.accept_git_report(&report(4, true)));
+    state.close_unreported_pushes();
+    let pushed = &state.kernel.session.facts.pushed_branches;
+    assert_eq!(pushed.get("landed"), Some(&true));
+    assert_eq!(pushed.get("rejected"), None);
+    assert_eq!(pushed.get("silent"), None);
+    assert_eq!(
+        pushed.get("tainted"),
+        Some(&false),
+        "a gated push is never undone"
+    );
+    assert!(state.ungated_pushes.is_empty());
+}
+
+/// D124: a registry write is a prompt at rank 2, like a publish; a read is not.
+#[test]
+fn a_registry_write_gates_and_needs_rank_two() {
+    let policy = super::BrokerPolicy {
+        allowed_hosts: ["registry.npmjs.org".to_owned()].into_iter().collect(),
+        allowed_capabilities: BTreeSet::new(),
+        model_host: "api.anthropic.com".to_owned(),
+        model_budget_denied: false,
+        effect_permit_consumed: false,
+        session_policy: Box::new(Allow),
+    };
+    let action = |method: &str, intent| {
+        let mut action = stamped_action(1, "x");
+        action.asserted = Asserted {
+            class: ActionClass::Egress,
+            target: Target::Network {
+                host: "registry.npmjs.org".to_owned(),
+                port: 443,
+                method: method.to_owned(),
+                path: "/left-pad".to_owned(),
+            },
+            declared_cost: None,
+        };
+        action.stamped.intent = intent;
+        action
+    };
+    let rules = |action: &Action| {
+        policy
+            .violations(action, &SessionFacts::default())
+            .expect("violations")
+            .into_iter()
+            .map(|violation| violation.rule)
+            .collect::<Vec<_>>()
+    };
+    let write = action("PUT", super::IntentVerdict::Outside("registry-write"));
+    let write_rules = rules(&write);
+    assert!(
+        write_rules
+            .iter()
+            .any(|rule| rule == "intent:registry-write"),
+        "{write_rules:?}"
+    );
+    let violations = policy
+        .violations(&write, &SessionFacts::default())
+        .expect("violations");
+    assert_eq!(super::minimum_rank(&write, &violations), 2);
+    assert_eq!(
+        keel_provenance::reason::tier("intent:registry-write"),
+        keel_provenance::reason::Tier::PromptOnly
+    );
+
+    let read = action("GET", super::IntentVerdict::Inside);
+    assert!(
+        !rules(&read)
+            .iter()
+            .any(|rule| rule == "intent:registry-write")
+    );
+    let violations = policy
+        .violations(&read, &SessionFacts::default())
+        .expect("violations");
+    assert_eq!(super::minimum_rank(&read, &violations), 0);
 }

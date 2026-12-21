@@ -453,6 +453,33 @@ mod linux {
         Ok(())
     }
 
+    /// A Claude Code hook: reads the hook's JSON and sends one tool-call
+    /// event to the guest observer (PLAN D116). It never fails the tool call
+    /// and prints nothing.
+    fn tool_event(phase: &str) {
+        use keel_mcp::telemetry::{TOOL_SOCKET, ToolPhase, tool_call};
+        use std::io::Read as _;
+        let phase = if phase == "end" {
+            ToolPhase::End
+        } else {
+            ToolPhase::Start
+        };
+        let mut input = Vec::new();
+        let _ = std::io::stdin().take(1 << 20).read_to_end(&mut input);
+        let Some(event) = serde_json::from_slice(&input)
+            .ok()
+            .and_then(|hook| tool_call(phase, &hook))
+        else {
+            return;
+        };
+        if let (Ok(line), Ok(socket)) = (
+            serde_json::to_vec(&event),
+            std::os::unix::net::UnixDatagram::unbound(),
+        ) {
+            let _ = socket.send_to(&line, TOOL_SOCKET);
+        }
+    }
+
     pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let arguments = env::args().skip(1).collect::<Vec<_>>();
         match arguments.as_slice() {
@@ -466,6 +493,7 @@ mod linux {
             {
                 super::confine::confine_and_exec(command)?;
             }
+            [mode, phase] if mode == "tool-event" => tool_event(phase),
             [mode] if mode == "confine-check" => {
                 println!(
                     "{}",
@@ -498,7 +526,7 @@ mod linux {
             [port, probe] => report(port.parse()?, probe.clone()).await?,
             _ => {
                 return Err(
-                    "usage: keel-mcp-guest [PORT [PROBE]] | stdio [PORT] | stdio tcp LOCAL_PORT | relay LOCAL_PORT VSOCK_PORT [--attribute] | supervise -- COMMAND [ARG...] | terminal VSOCK_PORT ROWS COLUMNS COMMAND [ARG...] | confine -- COMMAND [ARG...] | confine-check"
+                    "usage: keel-mcp-guest [PORT [PROBE]] | stdio [PORT] | stdio tcp LOCAL_PORT | relay LOCAL_PORT VSOCK_PORT [--attribute] | supervise -- COMMAND [ARG...] | terminal VSOCK_PORT ROWS COLUMNS COMMAND [ARG...] | confine -- COMMAND [ARG...] | confine-check | tool-event start|end"
                         .into(),
                 );
             }

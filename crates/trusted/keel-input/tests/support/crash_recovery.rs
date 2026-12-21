@@ -36,6 +36,29 @@ fn session() -> PathBuf {
     root
 }
 
+/// Removes the directories a test made when it ends, including when an
+/// assertion fails first. A failed run used to leave its fake broker and
+/// scratch directories in the temporary directory for good.
+struct Scratch(Vec<PathBuf>);
+
+impl Scratch {
+    fn new(path: &Path) -> Self {
+        Self(vec![path.to_path_buf()])
+    }
+
+    fn add(&mut self, path: &Path) {
+        self.0.push(path.to_path_buf());
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 fn now_ms() -> u64 {
     u64::try_from(
         SystemTime::now()
@@ -56,7 +79,7 @@ fn chain(directory: &Path, pid: u32, resources: &[(&str, String)], sealed: bool)
         &path,
         "recovery-test",
         key,
-        Redactor::new(["s3cret"]).unwrap(),
+        Redactor::new(["s3cret-value"]).unwrap(),
     )
     .unwrap();
     for (kind, detail) in resources {
@@ -105,22 +128,26 @@ fn sleeping_backend() -> Expected {
 #[test]
 fn recovery_releases_what_the_interrupted_chain_names() {
     let directory = session();
+    let mut scratch_dirs = Scratch::new(&directory);
     let scratch = env::temp_dir()
         .canonicalize()
         .unwrap()
         .join(format!("keel-runtime-{DEAD_PID}-{}", nonce()));
     private_dir(&scratch);
+    scratch_dirs.add(&scratch);
     fs::write(scratch.join("launch"), "x").unwrap();
     let broker = Path::new("/tmp")
         .canonicalize()
         .unwrap()
         .join(format!("keel-kernel-{DEAD_PID}-{}", nonce()));
     private_dir(&broker);
+    scratch_dirs.add(&broker);
     let unrelated = env::temp_dir()
         .canonicalize()
         .unwrap()
         .join(format!("keel-unrelated-{}", nonce()));
     private_dir(&unrelated);
+    scratch_dirs.add(&unrelated);
     // After a real crash the orphaned leader is reaped by launchd; here the
     // test is its parent, so a thread reaps it as recovery ends the group.
     let backend = group_leader();
@@ -178,6 +205,7 @@ fn recovery_releases_what_the_interrupted_chain_names() {
 #[test]
 fn a_group_with_foreign_members_is_not_signalled() {
     let directory = session();
+    let _scratch_dirs = Scratch::new(&directory);
     let mut stranger = group_leader();
     chain(
         &directory,
@@ -211,6 +239,7 @@ fn a_group_with_foreign_members_is_not_signalled() {
 #[test]
 fn sealed_chains_and_live_writers_are_left_alone() {
     let directory = session();
+    let _scratch_dirs = Scratch::new(&directory);
     chain(&directory, DEAD_PID, &[], true);
     let own = std::process::id();
     let own_name = Path::new(&env::current_exe().unwrap())
@@ -236,6 +265,7 @@ fn sealed_chains_and_live_writers_are_left_alone() {
 #[test]
 fn a_torn_tail_is_recovered_and_an_unreadable_chain_is_skipped() {
     let directory = session();
+    let mut scratch_dirs = Scratch::new(&directory);
     let unreadable = chain(&directory, DEAD_PID - 1, &[], false);
     fs::write(&unreadable, "not a record\n").unwrap();
     let scratch = env::temp_dir()
@@ -243,6 +273,7 @@ fn a_torn_tail_is_recovered_and_an_unreadable_chain_is_skipped() {
         .unwrap()
         .join(format!("keel-runtime-{DEAD_PID}-{}", nonce()));
     private_dir(&scratch);
+    scratch_dirs.add(&scratch);
     let torn = chain(
         &directory,
         DEAD_PID,
@@ -279,6 +310,7 @@ fn a_torn_tail_is_recovered_and_an_unreadable_chain_is_skipped() {
 #[test]
 fn a_runtime_replaced_while_it_runs_is_still_the_runtime() {
     let directory = session();
+    let _scratch_dirs = Scratch::new(&directory);
     let program = directory.join("keel-input-runtime");
     fs::copy("/bin/sleep", &program).unwrap();
     // Another test's fork can briefly hold the copy open for writing.
@@ -324,6 +356,7 @@ fn ps_elapsed_time_is_parsed_in_every_shape() {
 #[test]
 fn recorded_directories_are_checked_by_ownership_not_by_root() {
     let directory = session();
+    let _scratch_dirs = Scratch::new(&directory);
     let elsewhere = directory.canonicalize().unwrap().join("tmpdir");
     private_dir(&elsewhere);
     let scratch = elsewhere.join(format!("keel-runtime-{DEAD_PID}-0"));

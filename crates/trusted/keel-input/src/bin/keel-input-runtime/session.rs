@@ -951,6 +951,21 @@ fn launcher_sandbox_profile(
     )
 }
 
+/// The launcher's result path with its directory's symbolic links resolved.
+///
+/// The sandbox matches the resolved path, so a result under a symbolic link
+/// (such as `/tmp` on macOS) would otherwise be denied its only write. The
+/// file may not exist yet, so only its directory is resolved.
+fn resolved_result_path(result: &Path) -> io::Result<PathBuf> {
+    let (Some(directory), Some(name)) = (result.parent(), result.file_name()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "launcher result path names no file",
+        ));
+    };
+    Ok(directory.canonicalize()?.join(name))
+}
+
 /// Owns the real terminal while the display-only launcher chooses a workspace.
 #[allow(clippy::too_many_lines)]
 pub(super) fn launcher(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
@@ -980,16 +995,10 @@ pub(super) fn launcher(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn E
         workspace_root.clone()
     };
     super::create_bind_target(Path::new(result))?;
+    let result = resolved_result_path(Path::new(result))?;
     let mut child = super::confined_command(
         &renderer,
-        || {
-            launcher_sandbox_profile(
-                &renderer,
-                &canonical_start,
-                &workspace_root,
-                Path::new(result),
-            )
-        },
+        || launcher_sandbox_profile(&renderer, &canonical_start, &workspace_root, &result),
         || super::confine::Confinement {
             read_only: vec![
                 canonical_start.clone(),
@@ -999,7 +1008,7 @@ pub(super) fn launcher(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn E
                     .unwrap_or_else(|| Path::new("/nonexistent"))
                     .to_path_buf(),
             ],
-            read_write: vec![PathBuf::from(result)],
+            read_write: vec![result.clone()],
             ..super::confine::Confinement::default()
         },
     )
@@ -1012,7 +1021,7 @@ pub(super) fn launcher(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn E
         columns.to_string().into(),
         canonical_start.into_os_string(),
         workspace_root.into_os_string(),
-        result.clone(),
+        result.into_os_string(),
     ])
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())

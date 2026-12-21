@@ -67,6 +67,7 @@ impl CredentialSources {
         if value.get("version").and_then(Value::as_u64) != Some(1) {
             return Err("the sources file is not version 1".to_owned());
         }
+        known(&value, &["version", "default", "providers", "github"])?;
         let mut sources = Self::default();
         if let Some(providers) = value.get("providers") {
             let providers = providers
@@ -161,8 +162,21 @@ impl CredentialSources {
     }
 }
 
+/// A field this build does not know may be one a newer Keel added to
+/// restrict a source, so the file is refused rather than read in part.
+fn known(value: &Value, fields: &[&str]) -> Result<(), String> {
+    let object = value
+        .as_object()
+        .ok_or("a sources entry is not an object")?;
+    match object.keys().find(|key| !fields.contains(&key.as_str())) {
+        Some(key) => Err(format!("the sources file has an unknown field {key:?}")),
+        None => Ok(()),
+    }
+}
+
 impl Entry {
     fn parse(value: &Value) -> Result<Self, String> {
+        known(value, &["source", "hint", "region", "model"])?;
         let source = value
             .get("source")
             .ok_or("a sources entry has no `source`")?;
@@ -182,6 +196,10 @@ impl Entry {
             Some("process") => Source::Process(required("command")?),
             other => return Err(format!("sources kind {other:?} is not env or process")),
         };
+        known(
+            value.get("source").unwrap_or(value),
+            &["kind", "variable", "command"],
+        )?;
         Ok(Self {
             source,
             hint: text(value, "hint")?,

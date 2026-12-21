@@ -1,0 +1,94 @@
+---
+// Starts every .keel-cast-player on the page with the self-hosted asciinema
+// player. The landing page draws its player in the hero, which takes only
+// HTML, so this component carries the script and renders nothing.
+---
+
+<script>
+	import * as AsciinemaPlayer from 'asciinema-player';
+	import 'asciinema-player/dist/bundle/asciinema-player.css';
+
+	for (const element of document.querySelectorAll<HTMLElement>('.keel-cast-player')) {
+		AsciinemaPlayer.create(element.dataset.src!, element, {
+			fit: 'width',
+			poster: element.dataset.poster,
+			idleTimeLimit: 2.5,
+		});
+	}
+</script>
+
+<style is:global>
+	/* The hero's second column holds a terminal window instead of an image. */
+	.hero:has(.keel-window) > .hero-html {
+		flex-direction: column;
+		gap: 0.6rem;
+		width: 100%;
+		min-width: 0;
+	}
+	@media (min-width: 50rem) {
+		.hero:has(.keel-window) {
+			grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+			gap: 4%;
+		}
+		.hero:has(.keel-window) > .hero-html {
+			width: 100%;
+		}
+	}
+	.keel-backdrop {
+		width: 100%;
+		padding: clamp(1rem, 3vw, 2rem);
+		border-radius: 1rem;
+		background:
+			radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--sl-color-accent) 70%, transparent), transparent 60%),
+			radial-gradient(120% 90% at 100% 100%, color-mix(in srgb, var(--sl-color-accent-high) 45%, transparent), transparent 60%),
+			var(--sl-color-accent-low);
+		box-shadow: 0 1.5rem 3rem -1rem rgb(0 0 0 / 0.45);
+	}
+	.keel-window {
+		overflow: hidden;
+		border-radius: 0.6rem;
+		border: 1px solid rgb(255 255 255 / 0.12);
+		background: #121314;
+		box-shadow: 0 1rem 2rem -0.5rem rgb(0 0 0 / 0.6);
+	}
+	.keel-window-bar {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		height: 2rem;
+		padding-inline: 0.8rem;
+		background: #2a2b2e;
+		border-bottom: 1px solid rgb(0 0 0 / 0.5);
+	}
+	.keel-window-bar > span {
+		width: 0.75rem;
+		height: 0.75rem;
+		border-radius: 50%;
+		background: #ff5f57;
+	}
+	.keel-window-bar > span:nth-child(2) {
+		background: #febc2e;
+	}
+	.keel-window-bar > span:nth-child(3) {
+		background: #28c840;
+	}
+	.keel-window-bar > p {
+		position: absolute;
+		inset-inline: 0;
+		margin: 0;
+		text-align: center;
+		font-size: var(--sl-text-xs);
+		color: #b5b6ba;
+		pointer-events: none;
+	}
+	.keel-window .ap-wrapper,
+	.keel-window .ap-player {
+		border-radius: 0;
+	}
+	.keel-cast-player {
+		width: 100%;
+		min-width: 0;
+		overflow: hidden;
+	}
+</style>

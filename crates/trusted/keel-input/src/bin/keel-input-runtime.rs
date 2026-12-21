@@ -243,7 +243,9 @@ fn spawn_gate_receiver(
             let mut state = lock_state(&state)?;
             if state.shutting_down || state.pending.is_some() || !state.trusted_approval_input {
                 drop(state);
-                let _ = prompt.decide(GateDecision::Deny);
+                // Nobody answered this prompt, so the audit must not read it
+                // as the operator's denial (PLAN D111).
+                let _ = prompt.decide(GateDecision::Unavailable);
                 continue;
             }
             let grantable = prompt.payload().session_grant.is_some();
@@ -275,7 +277,7 @@ fn begin_shutdown(state: &Arc<Mutex<InteractiveState>>) -> io::Result<bool> {
     };
     let denied = pending.is_some();
     if let Some(pending) = pending {
-        let _ = pending.decide(GateDecision::Deny);
+        let _ = pending.decide(GateDecision::Unavailable);
     }
     Ok(denied)
 }
@@ -301,7 +303,8 @@ fn route_input(
         terminal.write_all(NORMAL_TITLE_NOTICE)?;
         drop(state);
         set_approval_notice(renderer.as_ref(), false)?;
-        let _ = pending.decide(GateDecision::Deny);
+        // The trusted screen never opened, so no operator answer exists.
+        let _ = pending.decide(GateDecision::Unavailable);
         return Ok(true);
     }
     match state.input.accept(byte) {

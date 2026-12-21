@@ -19,6 +19,8 @@ python3 ci/check_claims.py
 python3 ci/test_check_claims.py
 python3 ci/test_usage_sim.py
 python3 ci/test_gate_review.py
+python3 ci/test_guest_advisories.py
+python3 ci/test_measure.py
 sh ci/test-pre-push-guard.sh
 
 if command -v cargo-deny >/dev/null 2>&1; then

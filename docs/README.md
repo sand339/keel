@@ -22,7 +22,9 @@ When documents disagree, the current source and tests take precedence. Architect
 - [Pinned artifacts](ARTIFACTS.md) lists every downloaded artifact, its source
   and pin, and how to update it.
 - [End-to-end acceptance](E2E.md) describes the headless suite, the adversarial
-  evaluation, and lifecycle fault injection.
+  evaluation, lifecycle fault injection, and the evidence bundle.
+- [Evaluation results](EVALUATION.md) reports one run of every harness and
+  measurement, with its environment, limits, and the steps to reproduce it.
 - [Run the manual acceptance cases](E2E-RUNBOOK.md) is the release-minimum
   runbook for operator decisions.
 - [Security review results](SECURITY-REVIEW.md) lists the findings from the
@@ -42,7 +44,7 @@ Design notes explain individual mechanisms in more detail. They help contributor
 
 ### Planned or exploratory work
 
-- [Action-centric provenance, guest confinement, and process attribution](design/guest-confinement-attribution-and-turn-provenance.md) (W1 to W3 implemented, rest proposed)
+- [Action-centric provenance, guest confinement, and process attribution](design/guest-confinement-attribution-and-turn-provenance.md) (W1 to W3, W4a, and W4b implemented; W4 dropped, D105)
 
 The status a design note states can lag the implementation. The [roadmap](ROADMAP.md) is the public list of unfinished commitments.
 

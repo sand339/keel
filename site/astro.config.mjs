@@ -1,7 +1,7 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
-import { REPOSITORY, sidebar } from './scripts/pages.mjs';
+import { sidebar } from './scripts/pages.mjs';
 
 export default defineConfig({
 	site: 'https://sand339.github.io',
@@ -10,10 +10,14 @@ export default defineConfig({
 		starlight({
 			title: 'Keel',
 			description: 'A local security boundary for AI coding agents.',
-			social: [{ icon: 'github', label: 'GitHub', href: REPOSITORY }],
+			customCss: ['./src/styles/header.css'],
 			sidebar: sidebar(),
 			lastUpdated: false,
 			pagination: false,
+			components: {
+				Search: './src/components/Search.astro',
+				ThemeSelect: './src/components/ThemeSelect.astro',
+			},
 		}),
 	],
 });

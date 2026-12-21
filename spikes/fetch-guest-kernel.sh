@@ -19,17 +19,17 @@ repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 sha256() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
-version="6.12.115-r0"
-release="6.12.115-0-virt"
+version="6.12.120-r0"
+release="6.12.120-0-virt"
 case "${KEEL_GUEST_ARCH:-$(uname -m)}" in
 arm64 | aarch64)
     guest_arch=aarch64
-    expected="c634e13290ca7cf4b106430c8bdc40ab7dcd940fe9b453c813b9ea3f8063103e"
+    expected="6765e153d29e3e4a9083fada92b3b84eeaaa772dfa4d06fdbf022ad897e86b6c"
     kernel_root="$repo_root/.phase1/kernel"
     ;;
 x86_64 | amd64)
     guest_arch=x86_64
-    expected="cb0a27d5a02d01767bcb9886db447131b440417f6de91f0b9c6cd057c40101b7"
+    expected="9b7196c3b70bde14650e816913cbcf033c83694ec11882a597ff78daed8ef9ed"
     kernel_root="$repo_root/.phase1-x86_64/kernel"
     ;;
 *)

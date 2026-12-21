@@ -328,7 +328,7 @@ As built (D85), trusted admission reads `package-lock.json` from the accepted co
 | Own repository, then a web, MCP, or issue read | Drops | Escalate |
 | Third-party repository, or a moved `HEAD` not re-accepted | 0 | Always escalate |
 
-This refines axis 3 and implements the [roadmap item](../ROADMAP.md#per-turn-content-provenance-dropped). It runs in shadow mode until measured. *Measured and dropped by D105: no gate in a 33-task simulated run was floor-only.*
+This refines axis 3 and implements a former roadmap item, dropped in [D105](../DECISIONS.md). It runs in shadow mode until measured. *Measured and dropped by D105: no gate in a 33-task simulated run was floor-only.*
 
 ### 8.1 Request walking
 

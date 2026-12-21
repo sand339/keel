@@ -1,0 +1,1087 @@
+{
+  "host": {
+    "system": "Darwin",
+    "release": "25.6.0",
+    "machine": "arm64",
+    "cpus": 14,
+    "model": "Mac16,7",
+    "cpu": "Apple M4 Pro",
+    "memory_bytes": 51539607552,
+    "os_version": "26.7.3"
+  },
+  "runs": 20,
+  "timeout_scale": 1.0,
+  "measures": {
+    "trusted-code": {
+      "method": "tokei code lines of each trusted crate's src/, inline tests and binaries included (invariant I1)",
+      "tool": "tokei 15.0.0 compiled with serialization support: json",
+      "crates": {
+        "keel-kernel": 6349,
+        "keel-policy": 888,
+        "keel-provenance": 2472,
+        "keel-audit": 1488,
+        "keel-secrets": 4215,
+        "keel-input": 5450
+      },
+      "limits": {
+        "keel-kernel": 6349,
+        "keel-policy": 888,
+        "keel-provenance": 2472,
+        "keel-audit": 1488,
+        "keel-secrets": 4215,
+        "keel-input": 5450
+      },
+      "total": 20862,
+      "ceiling": 30000
+    },
+    "dependencies": {
+      "direct": {
+        "keel-audit": [
+          "ring",
+          "serde",
+          "serde_json",
+          "zeroize"
+        ],
+        "keel-input": [
+          "nix",
+          "ring",
+          "serde",
+          "serde_json"
+        ],
+        "keel-kernel": [
+          "nix",
+          "ring",
+          "serde_json"
+        ],
+        "keel-policy": [
+          "cedar-policy",
+          "ring",
+          "serde",
+          "serde_json"
+        ],
+        "keel-provenance": [
+          "serde",
+          "serde_json"
+        ],
+        "keel-secrets": [
+          "rcgen",
+          "ring",
+          "rustls",
+          "serde_json",
+          "webpki-roots",
+          "zeroize"
+        ]
+      },
+      "closure_count": 128,
+      "closure": [
+        "aho-corasick 1.1.5",
+        "arrayvec 0.5.2",
+        "asn1-rs 0.7.2",
+        "asn1-rs-derive 0.6.0",
+        "asn1-rs-impl 0.2.0",
+        "base64 0.22.1",
+        "base64 0.23.1",
+        "bit-vec 0.9.1",
+        "bitflags 1.3.2",
+        "bitflags 2.13.1",
+        "borsh 1.8.1",
+        "bs58 0.5.1",
+        "bytes 1.12.1",
+        "cedar-policy 4.13.0",
+        "cedar-policy-core 4.13.0",
+        "cedar-policy-formatter 4.13.0",
+        "cfg-if 1.0.5",
+        "chrono 0.4.45",
+        "core-foundation-sys 0.8.7",
+        "darling 0.23.0",
+        "darling_core 0.23.0",
+        "darling_macro 0.23.0",
+        "data-encoding 2.11.1",
+        "defmt 1.1.1",
+        "defmt-macros 1.1.1",
+        "defmt-parser 1.0.0",
+        "der-parser 10.0.0",
+        "deranged 0.5.8",
+        "displaydoc 0.2.7",
+        "dyn-clone 1.0.20",
+        "educe 0.7.6",
+        "either 1.18.0",
+        "enum-ordinalize 4.4.2",
+        "enum-ordinalize-derive 4.4.2",
+        "equivalent 1.0.2",
+        "fnv 1.0.7",
+        "foldhash 0.2.0",
+        "getrandom 0.2.17",
+        "hashbrown 0.12.3",
+        "hashbrown 0.17.1",
+        "hex 0.4.3",
+        "iana-time-zone 0.1.65",
+        "ident_case 1.0.1",
+        "indexmap 1.9.3",
+        "indexmap 2.14.2",
+        "itertools 0.15.0",
+        "itoa 1.0.18",
+        "jiff 0.2.37",
+        "jiff-core 0.1.1",
+        "lalrpop-util 0.22.2",
+        "lazy_static 1.5.0",
+        "libc 0.2.189",
+        "linked-hash-map 0.5.6",
+        "linked_hash_set 0.1.6",
+        "log 0.4.34",
+        "logos 0.16.1",
+        "logos-codegen 0.16.1",
+        "logos-derive 0.16.1",
+        "memchr 2.8.3",
+        "memoffset 0.9.1",
+        "miette 7.6.0",
+        "miette-derive 7.6.0",
+        "minimal-lexical 0.2.1",
+        "nix 0.30.1",
+        "nom 7.1.3",
+        "nonempty 0.12.0",
+        "num-bigint 0.4.8",
+        "num-conv 0.2.2",
+        "num-integer 0.1.47",
+        "num-traits 0.2.19",
+        "oid-registry 0.8.1",
+        "once_cell 1.21.4",
+        "pem 4.0.0",
+        "powerfmt 0.2.0",
+        "pretty 0.12.5",
+        "proc-macro2 1.0.107",
+        "psm 0.1.32",
+        "quote 1.0.47",
+        "rcgen 0.14.10",
+        "ref-cast 1.0.27",
+        "ref-cast-impl 1.0.27",
+        "regex 1.13.1",
+        "regex-automata 0.4.18",
+        "regex-syntax 0.8.11",
+        "ring 0.17.14",
+        "rustc-literal-escaper 0.0.8",
+        "rusticata-macros 4.1.0",
+        "rustls 0.23.46",
+        "rustls-pki-types 1.15.1",
+        "rustls-webpki 0.103.16",
+        "rustversion 1.0.23",
+        "schemars 0.9.0",
+        "schemars 1.2.2",
+        "schemars_derive 1.2.2",
+        "semver 1.0.28",
+        "serde 1.0.228",
+        "serde_core 1.0.228",
+        "serde_derive 1.0.228",
+        "serde_derive_internals 0.30.0",
+        "serde_json 1.0.157",
+        "serde_with 3.22.0",
+        "serde_with_macros 3.22.0",
+        "smol_str 0.3.6",
+        "stacker 0.1.25",
+        "strsim 0.11.1",
+        "subtle 2.6.1",
+        "syn 2.0.119",
+        "syn 3.0.6",
+        "synstructure 0.13.2",
+        "thiserror 2.0.20",
+        "thiserror-impl 2.0.20",
+        "time 0.3.55",
+        "time-core 0.1.9",
+        "time-macros 0.2.32",
+        "tinyvec 1.13.3",
+        "typed-arena 2.0.2",
+        "unicode-ident 1.0.26",
+        "unicode-normalization 0.1.25",
+        "unicode-script 0.5.8",
+        "unicode-security 0.1.2",
+        "unicode-width 0.1.14",
+        "unicode-width 0.2.2",
+        "untrusted 0.9.0",
+        "webpki-roots 1.0.12",
+        "x509-parser 0.18.1",
+        "yasna 0.6.0",
+        "zeroize 1.9.0",
+        "zmij 1.0.23"
+      ],
+      "method": "cargo metadata --filter-platform aarch64-apple-darwin, normal dependencies only"
+    },
+    "startup": {
+      "method": "keel run shell start.sh; host clock from launch to the workload's file appearing in the shared workspace, and to exit",
+      "isolation": "vm (the Claude Code guest image)",
+      "first_in_fresh_state": {
+        "first_command": 1.209,
+        "exit": 1.598
+      },
+      "first_command": {
+        "count": 20,
+        "median": 1.223,
+        "min": 1.198,
+        "max": 1.259
+      },
+      "exit": {
+        "count": 20,
+        "median": 1.569,
+        "min": 1.54,
+        "max": 1.655
+      },
+      "samples": {
+        "first_command": [
+          1.252,
+          1.227,
+          1.218,
+          1.259,
+          1.208,
+          1.215,
+          1.249,
+          1.257,
+          1.215,
+          1.212,
+          1.228,
+          1.204,
+          1.239,
+          1.233,
+          1.224,
+          1.21,
+          1.198,
+          1.221,
+          1.218,
+          1.234
+        ],
+        "exit": [
+          1.54,
+          1.616,
+          1.614,
+          1.655,
+          1.548,
+          1.563,
+          1.598,
+          1.602,
+          1.609,
+          1.552,
+          1.562,
+          1.541,
+          1.577,
+          1.573,
+          1.564,
+          1.553,
+          1.599,
+          1.565,
+          1.564,
+          1.578
+        ]
+      }
+    },
+    "proxy": {
+      "method": "curl --write-out time_total for https://speed.cloudflare.com/__down?bytes=N, a fixed-size response, from the guest (through the egress relay, trusted TLS termination, and the kernel's decision) and from the host",
+      "host": "speed.cloudflare.com",
+      "runs_per_size": 20,
+      "sizes": {
+        "1": {
+          "guest_through_keel": {
+            "count": 20,
+            "median": 0.236,
+            "min": 0.187,
+            "max": 0.339,
+            "failed": 0
+          },
+          "host_direct_before": {
+            "count": 20,
+            "median": 0.125,
+            "min": 0.108,
+            "max": 0.207,
+            "failed": 0
+          },
+          "host_direct_after": {
+            "count": 20,
+            "median": 0.108,
+            "min": 0.097,
+            "max": 0.194,
+            "failed": 0
+          },
+          "samples": {
+            "guest": [
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.204466
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.23071
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.305697
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.197062
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.28664
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.22272
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.274977
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.202009
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.32278
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.208035
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.302883
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.241749
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.267368
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.224953
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.338568
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.189495
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.27209
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.22223
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.275974
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.187365
+              }
+            ],
+            "host_before": [
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.196447
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.115951
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.128717
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.194219
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.119374
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.144717
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.199746
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.11834
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.123733
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.192485
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.123291
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.10758
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.153331
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.109076
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.110831
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.110966
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.206746
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.115368
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.125814
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.187801
+              }
+            ],
+            "host_after": [
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.120064
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.166332
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.102103
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.130434
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.137398
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.104141
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.109064
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.107293
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.172848
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.105224
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.100212
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.19436
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.097291
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.110758
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.105717
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.192756
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.099101
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.099411
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.101062
+              },
+              {
+                "code": "200",
+                "bytes": 1,
+                "seconds": 0.169839
+              }
+            ]
+          }
+        },
+        "5000000": {
+          "guest_through_keel": {
+            "count": 20,
+            "median": 0.682,
+            "min": 0.541,
+            "max": 1.626,
+            "failed": 0,
+            "median_mbit_per_s": 58.6
+          },
+          "host_direct_before": {
+            "count": 20,
+            "median": 0.518,
+            "min": 0.471,
+            "max": 0.636,
+            "failed": 0,
+            "median_mbit_per_s": 77.1
+          },
+          "host_direct_after": {
+            "count": 20,
+            "median": 0.521,
+            "min": 0.468,
+            "max": 0.978,
+            "failed": 0,
+            "median_mbit_per_s": 76.7
+          },
+          "samples": {
+            "guest": [
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 1.026856
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.608767
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.693448
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.707543
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.540724
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.578279
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 1.626169
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 1.225231
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.652309
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.580363
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.679995
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 1.173598
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.620325
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.632062
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.633579
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 1.173037
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.717855
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.599597
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.684793
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 1.365785
+              }
+            ],
+            "host_before": [
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.554187
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.635985
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.532047
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.540531
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.503726
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.520669
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.479928
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.494177
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.48537
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.508274
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.495439
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.52891
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.488224
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.533704
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.506059
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.471039
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.51632
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.544044
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.539221
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.573309
+              }
+            ],
+            "host_after": [
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.560418
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.615587
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.518089
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.489245
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.523725
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.470233
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.508387
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.519869
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.500956
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.527533
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.518681
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.537421
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.467827
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.580218
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.522703
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.978435
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.543182
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.490701
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.492369
+              },
+              {
+                "code": "200",
+                "bytes": 5000000,
+                "seconds": 0.553581
+              }
+            ]
+          }
+        }
+      }
+    },
+    "approval": {
+      "method": "host clock; the workload writes a marker file before each request, the harness watches the terminal for the pending notice and the trusted screen, and for the answer file",
+      "target": "https://example.org/ (not admitted, so each request reaches the trusted gate)",
+      "answers": [
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200",
+        "200"
+      ],
+      "held_to_notice": {
+        "count": 20,
+        "median": 0.048,
+        "min": 0.023,
+        "max": 0.051
+      },
+      "key_to_trusted_screen": {
+        "count": 20,
+        "median": 0.013,
+        "min": 0.012,
+        "max": 0.013
+      },
+      "approve_to_answer": {
+        "count": 20,
+        "median": 0.187,
+        "min": 0.158,
+        "max": 0.373
+      },
+      "host_direct_request": {
+        "count": 20,
+        "median": 0.117,
+        "min": 0.084,
+        "max": 0.206
+      },
+      "samples": {
+        "held_to_notice": [
+          0.049,
+          0.038,
+          0.05,
+          0.051,
+          0.049,
+          0.025,
+          0.048,
+          0.049,
+          0.038,
+          0.024,
+          0.023,
+          0.038,
+          0.05,
+          0.038,
+          0.05,
+          0.037,
+          0.051,
+          0.048,
+          0.038,
+          0.048
+        ],
+        "key_to_trusted_screen": [
+          0.013,
+          0.013,
+          0.013,
+          0.013,
+          0.013,
+          0.013,
+          0.012,
+          0.013,
+          0.013,
+          0.012,
+          0.013,
+          0.013,
+          0.013,
+          0.013,
+          0.013,
+          0.012,
+          0.013,
+          0.013,
+          0.013,
+          0.013
+        ],
+        "approve_to_answer": [
+          0.23,
+          0.163,
+          0.165,
+          0.164,
+          0.158,
+          0.197,
+          0.208,
+          0.18,
+          0.179,
+          0.187,
+          0.222,
+          0.199,
+          0.189,
+          0.195,
+          0.187,
+          0.179,
+          0.179,
+          0.242,
+          0.373,
+          0.165
+        ],
+        "host_direct_request": [
+          0.206,
+          0.088,
+          0.123,
+          0.094,
+          0.18,
+          0.118,
+          0.136,
+          0.164,
+          0.097,
+          0.092,
+          0.093,
+          0.169,
+          0.084,
+          0.116,
+          0.091,
+          0.179,
+          0.121,
+          0.111,
+          0.084,
+          0.173
+        ]
+      }
+    }
+  }
+}

@@ -167,13 +167,17 @@ fn create_github_pull_request(
     origin: &[u8],
 ) -> Result<String, String> {
     validate_github_repository(&action.repository)?;
-    let body = serde_json::to_vec(&serde_json::json!({
+    let mut body = serde_json::json!({
         "title": action.title,
         "head": action.head,
         "base": action.base,
         "body": action.body,
-    }))
-    .map_err(|error| error.to_string())?;
+    });
+    // The kernel binds the exact body, `draft` included (D114).
+    if action.draft {
+        body["draft"] = serde_json::Value::Bool(true);
+    }
+    let body = serde_json::to_vec(&body).map_err(|error| error.to_string())?;
     let path = format!("/repos/{}/pulls", action.repository);
     let response = github_api_request("POST", &path, &body, kernel_socket, ca_pem, origin)?;
     parse_github_response(&response)
@@ -260,10 +264,11 @@ fn github_api_request(
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {GITHUB_HOST}\r\n\
          Accept: application/vnd.github+json\r\n{authorization}\
-         X-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: keel/0.0.1\r\n\
+         X-GitHub-Api-Version: 2022-11-28\r\nUser-Agent: keel/{version}\r\n\
          Content-Type: application/json\r\nAccept-Encoding: identity\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len(),
+        version = env!("CARGO_PKG_VERSION"),
     );
     tls.write_all(request.as_bytes())
         .and_then(|()| tls.write_all(body))

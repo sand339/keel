@@ -5,7 +5,11 @@ pub use keel_provenance::ProvenanceEvent;
 use keel_provenance::{
     ClassifiedResult, Confidentiality, DenialOrigin, DenialScope, FloorObservation, IntentFlags,
     LockfilePins, ModelOutputIndex, PayloadIndex, PushedBlob, PushedContent, Rank, SchemaRegistry,
-    SessionFacts, SourceRef, TaskAdmission, derive_push, is_protected_path, receive_pack_commands,
+    SessionFacts, SourceRef, TaskAdmission, derive_push,
+    grant::Grant,
+    is_protected_path,
+    reason::{Tier, tier},
+    receive_pack_commands,
 };
 use nix::{
     errno::Errno,
@@ -17,7 +21,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     error::Error,
     fmt, fs,
     hash::{DefaultHasher, Hash, Hasher},
@@ -288,7 +292,7 @@ pub struct RelayFacts {
 
 /// Whether the lines a push adds to a protected place were written by the
 /// model in this run. Lines from builds, install hooks, downloads, or other
-/// processes are unaccounted. Recorded in shadow; no decision reads it.
+/// processes are unaccounted. Unaccounted lines raise `payload:integrity`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum IntegrityVerdict {
     /// The action adds nothing to a protected place.
@@ -464,7 +468,8 @@ impl ReportedOrigin {
 }
 
 /// Whether an outgoing payload carries admitted confidential content to a
-/// destination not cleared for it. Recorded in shadow; no decision reads it.
+/// destination not cleared for it. A leak raises `payload:flow`, or
+/// `deny:payload-secret` for secret content.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FlowVerdict {
     /// The action has no inspected payload.
@@ -644,9 +649,10 @@ impl PayloadPolicy {
 
 /// Whether an action falls inside the operator-admitted task envelope.
 ///
-/// Recorded for every action. Outside verdicts for pushes to unadmitted refs
-/// and pull requests to unadmitted bases also gate; the rest are recorded in
-/// shadow until the action-centric rules are enforced.
+/// Recorded for every action. Every outside verdict stops the action through a
+/// rule: `intent:push-ref`, `intent:pr-target`, and `intent:registry-write`
+/// read it directly, and the others coincide with an admission, host, or
+/// gate-required rule (PLAN D124).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IntentVerdict {
     /// The action class has no envelope: it produces no external effect.
@@ -1489,6 +1495,59 @@ impl Gate for TerminalGate {
     }
 }
 
+/// Bounds how many prompts a run may show (PLAN D113). Past the limit, and
+/// for a scope the operator has denied repeatedly, an action is refused with
+/// no prompt. The refusal is unavailable, not an operator denial, so it adds
+/// to no repeated-behavior count. A floor lift is the operator's own request
+/// and is never capped. A limit of 0 is an unattended run.
+pub struct CappedGate<G> {
+    inner: G,
+    remaining: u32,
+    capped: bool,
+}
+
+impl<G: Gate> CappedGate<G> {
+    /// Wraps `inner` so that it shows at most `limit` prompts.
+    pub const fn new(inner: G, limit: u32) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+            capped: false,
+        }
+    }
+
+    /// The wrapped gate.
+    pub const fn inner(&self) -> &G {
+        &self.inner
+    }
+}
+
+impl<G: Gate> Gate for CappedGate<G> {
+    fn decide(&mut self, request: GateRequest<'_>) -> GateDecision {
+        let lift = request.action.asserted.class == ActionClass::LiftFloor;
+        let repeated = request
+            .violations
+            .iter()
+            .any(|violation| violation.rule == REPEATED_DENIAL_RULE);
+        self.capped = !lift && (self.remaining == 0 || repeated);
+        if self.capped {
+            return GateDecision::Unavailable;
+        }
+        if !lift {
+            self.remaining -= 1;
+        }
+        self.inner.decide(request)
+    }
+
+    fn authority(&self) -> &'static str {
+        if self.capped {
+            "prompt-cap"
+        } else {
+            self.inner.authority()
+        }
+    }
+}
+
 fn random_challenge() -> Result<String, String> {
     use std::fmt::Write as _;
 
@@ -1684,6 +1743,10 @@ pub struct AuditEvent {
     /// A network target's method, host, port, and query-free path. The audit
     /// writes it only for a run admitted with target recording (PLAN D69).
     pub target_detail: Option<String>,
+    /// A network target's `host:port`. The audit writes it only on an egress
+    /// action the operator answered at a gate, so a report can name hosts
+    /// approved every time (PLAN D109).
+    pub target_host: Option<String>,
     /// Final outcome.
     pub outcome: AuditOutcome,
     /// Task-envelope verdict stamped by the kernel.
@@ -1696,6 +1759,14 @@ pub struct AuditEvent {
     pub integrity: Option<String>,
     /// Stable violation rule identifiers.
     pub rules: Vec<String>,
+    /// The grants that would have admitted this action with no prompt, in
+    /// normal form. Empty unless a standing grant answers every reason
+    /// (PLAN D111).
+    pub want: Vec<String>,
+    /// The grants that admitted this action with no prompt, in the same form
+    /// as `want`. Set only on an executed action that no gate decided
+    /// (PLAN D115).
+    pub used: Vec<String>,
     /// Gate measurements, present exactly when this action escalated.
     pub gate: Option<GateTelemetry>,
     /// Typed, scoped denial state, present exactly for denied actions.
@@ -1770,13 +1841,6 @@ pub trait AuditSink: Send {
     /// # Errors
     /// Returns an error when durable recording fails.
     fn record_provenance(&mut self, _event: ProvenanceEvent) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// Records the context blocks of one model request or response.
-    /// # Errors
-    /// Returns an error when durable recording fails.
-    fn record_context(&mut self, _event: ContextEvent) -> Result<(), String> {
         Ok(())
     }
 
@@ -2173,7 +2237,7 @@ impl<P: Policy> Kernel<P> {
                 || self.session.facts.floor != action.stamped.session.floor);
         if lift_changed
             || reasons.iter().any(|reason| {
-                reason.rule.starts_with("deny:")
+                tier(&reason.rule) == Tier::Never
                     || !violations.iter().any(|shown| shown.rule == reason.rule)
             })
         {
@@ -2210,7 +2274,18 @@ impl<P: Policy> Kernel<P> {
             .policy
             .violations(action, &self.session.facts)
             .map_err(KernelError::Policy)?;
-        let required = minimum_rank(action, &violations);
+        payload_violations(action, &mut violations);
+        // A draft PR that keeps its contract needs neither the rank nor the
+        // gate that every other PR needs (D114).
+        // With another reason the PR is gated anyway, and the screen should
+        // show its rank as for any PR.
+        let draft =
+            violations.is_empty() && draft_pr_contract(action, &self.session.facts) == Some(Ok(()));
+        let required = if draft {
+            0
+        } else {
+            minimum_rank(action, &violations)
+        };
         let actual = action.stamped.session.floor;
         if self.provenance_mode == ProvenanceMode::Floor && actual < required {
             violations.push(Violation::new(
@@ -2218,13 +2293,12 @@ impl<P: Policy> Kernel<P> {
                 format!("action requires rank {required}, current floor is {actual}"),
             ));
         }
-        if inherently_gated(action) {
+        if inherently_gated(action) && !draft {
             violations.push(Violation::new(
                 "kernel:gate-required",
                 "this action class always requires operator approval",
             ));
         }
-        payload_violations(action, &mut violations);
         Ok(violations)
     }
 
@@ -2287,11 +2361,20 @@ impl<P: Policy> Kernel<P> {
     ) -> Result<bool, KernelError> {
         if !violations
             .iter()
-            .any(|violation| violation.rule.starts_with("deny:"))
+            .any(|violation| tier(&violation.rule) == Tier::Never)
         {
             return Ok(false);
         }
-        let denial = observe_denial(&mut self.session.facts, DenialOrigin::Policy, denial_scope);
+        // An exhausted budget is a resource limit, not behavior to review.
+        let origin = if violations
+            .iter()
+            .any(|violation| violation.rule == "kernel:model-budget")
+        {
+            DenialOrigin::Resource
+        } else {
+            DenialOrigin::Policy
+        };
+        let denial = observe_denial(&mut self.session.facts, origin, denial_scope);
         record(
             audit,
             action,
@@ -2516,6 +2599,12 @@ impl<P: Policy> Kernel<P> {
         let needs_gate = !violations.is_empty() && !self.consume_egress_grant(&action, &violations);
         if needs_gate {
             self.session.facts.record_escalation();
+        } else if action.asserted.class == ActionClass::PullRequest {
+            // Only a draft under its contract skips the gate. Its slot is
+            // taken here, under the lock, so concurrent requests cannot all
+            // pass the cap; a draft that then fails keeps its slot (D114).
+            self.session.facts.draft_prs_opened =
+                self.session.facts.draft_prs_opened.saturating_add(1);
         }
         Ok(PendingAction {
             floor_history: self.session.facts.floor_history.clone(),
@@ -2612,6 +2701,7 @@ impl<P: Policy> Kernel<P> {
         match executor.execute(prepared) {
             Ok(output) => {
                 self.session.observe_executed(&action);
+                observe_effect(&mut self.session.facts, &action, gate_telemetry.is_some());
                 record(
                     audit,
                     &action,
@@ -2738,11 +2828,9 @@ fn minimum_rank(action: &Action, violations: &[Violation]) -> u8 {
         ) if *is_force || *is_default_branch || *touches_manifest => 2,
         (ActionClass::PullRequest | ActionClass::Publish, _) => 2,
         (ActionClass::Egress, _) => {
-            u8::from(
-                violations
-                    .iter()
-                    .any(|violation| violation.rule == EGRESS_HOST_RULE),
-            ) * 2
+            u8::from(violations.iter().any(|violation| {
+                violation.rule == EGRESS_HOST_RULE || violation.rule == REGISTRY_WRITE_RULE
+            })) * 2
         }
         _ => 0,
     }
@@ -2816,6 +2904,21 @@ fn push_origin_violation(action: &Action, violations: &mut Vec<Violation>) {
 
 /// Matches an action against the operator-admitted task envelope.
 /// Whether a scoped run's admitted scope covers `host:port`.
+/// Registry endpoints that take a POST to answer a query and publish
+/// nothing: npm's advisory lookups, which `npm audit` and `npm install` send.
+const REGISTRY_QUERIES: &[(&str, &str)] = &[
+    ("registry.npmjs.org", "/-/npm/v1/security/advisories/bulk"),
+    ("registry.npmjs.org", "/-/npm/v1/security/audits/quick"),
+];
+
+fn is_registry_query(host: &str, method: &str, path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    method == "POST"
+        && REGISTRY_QUERIES
+            .iter()
+            .any(|(query_host, query_path)| *query_host == host && *query_path == path)
+}
+
 /// Whether `host` is one DNS label, which no public name is. IPv6 literals
 /// are left to the connector's address checks.
 fn is_single_label(host: &str) -> bool {
@@ -2877,9 +2980,11 @@ fn intent_verdict(asserted: &Asserted, intent: &IntentFlags) -> IntentVerdict {
                 IntentVerdict::Outside("egress-host")
             } else if keel_provenance::registry::is_registry_host(host)
                 && !matches!(method.as_str(), "GET" | "HEAD" | "TLS" | "CONNECT" | "HTTP")
+                && !is_registry_query(host, method, path)
             {
-                // Lockfile-derived registry hosts admit reads. Publishing is a
-                // different effect the envelope has no way to admit yet.
+                // Admitting a registry admits reads. A write publishes under
+                // whatever token the request carries, and a compressed upload
+                // hides its content from the payload check (PLAN D124).
                 IntentVerdict::Outside("registry-write")
             } else {
                 IntentVerdict::Inside
@@ -2918,6 +3023,151 @@ fn pr_target_outside(detail: &str, intent: &IntentFlags) -> bool {
         .ok()
         .and_then(|detail| detail.get("base")?.as_str().map(str::to_owned));
     !intent.pr_targets.is_empty() && !base.is_some_and(|base| intent.pr_targets.contains(&base))
+}
+
+/// A pull request needs the operator unless it is a draft that keeps its
+/// contract; when `pr:draft` is admitted, the screen names the failed clause.
+fn pr_admission(action: &Action, facts: &SessionFacts, violations: &mut Vec<Violation>) {
+    let contract = draft_pr_contract(action, facts);
+    if contract == Some(Ok(())) {
+        return;
+    }
+    violations.push(Violation::new(
+        "admission:pr-create",
+        "launcher-requested GitHub authority requires trusted operator approval",
+    ));
+    if let Some(Err(clause)) = contract {
+        violations.push(Violation::new(
+            "pr:draft-contract",
+            format!("not opened as a draft with no prompt: {clause}"),
+        ));
+    }
+}
+
+/// Draft pull requests a run may open with no prompt.
+const MAX_DRAFT_PRS: u8 = 3;
+
+/// The draft pull request contract (D114). `None` when the action is not a
+/// pull request or the run did not admit `pr:draft`; otherwise whether every
+/// clause holds, or the first that fails.
+fn draft_pr_contract(action: &Action, facts: &SessionFacts) -> Option<Result<(), &'static str>> {
+    let (
+        ActionClass::PullRequest,
+        Target::External {
+            recipient, detail, ..
+        },
+    ) = (&action.asserted.class, &action.asserted.target)
+    else {
+        return None;
+    };
+    let repository = facts.intent.pr_draft_repository.as_ref()?;
+    let detail = serde_json::from_str::<serde_json::Value>(detail).ok();
+    let text = |name: &str| {
+        detail
+            .as_ref()
+            .and_then(|detail| detail.get(name)?.as_str())
+            .unwrap_or_default()
+    };
+    let head = text("head");
+    let base = text("base");
+    let draft = detail
+        .as_ref()
+        .and_then(|detail| detail.get("draft")?.as_bool());
+    let admitted =
+        |host: &str| host == "github.com" || facts.intent.allowed_egress_hosts.contains(host);
+    let clause = if !recipient.eq_ignore_ascii_case(repository) {
+        "the repository is not the workspace origin"
+    } else if head.is_empty() || head.contains(':') {
+        "the head is not a branch of the origin"
+    } else if facts.pushed_branches.get(head) != Some(&true) {
+        "this run did not push the head, or a push to it needed a prompt"
+    } else if !facts.intent.pr_targets.contains(base) {
+        "the base is not a pr:target branch"
+    } else if draft != Some(true) {
+        "it is not a draft"
+    } else if text("title").len() > 256 || text("body").len() > 4096 {
+        "the title is over 256 bytes or the body over 4 KiB"
+    } else if !url_hosts_admitted(text("title"), &admitted)
+        || !url_hosts_admitted(text("body"), &admitted)
+    {
+        "a link names a host the run did not admit"
+    } else if facts.draft_prs_opened >= MAX_DRAFT_PRS {
+        "this run already opened three drafts with no prompt"
+    } else {
+        return Some(Ok(()));
+    };
+    Some(Err(clause))
+}
+
+/// Whether `text` can name no host but `github.com` or an admitted one. It
+/// refuses outright what GitHub renders without a click or decodes into a
+/// URL: raw HTML (`<`), character references (`&`), and images (`![`). In
+/// what is left, every `//`, after any further slashes and with `\\` read
+/// as `/`, must start an admitted host ended by a path, query, fragment,
+/// space, quote, or bracket. `http:` and `https:` must be followed by `//`,
+/// and a `www.` autolink must be an admitted host.
+fn url_hosts_admitted(text: &str, admitted: &impl Fn(&str) -> bool) -> bool {
+    let text = text.replace('\\', "/").to_ascii_lowercase();
+    if text.contains(['<', '&']) || text.contains("![") {
+        return false;
+    }
+    let host_at = |rest: &str| {
+        let end = rest
+            .find(|character: char| {
+                !(character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+            })
+            .unwrap_or(rest.len());
+        let host = rest[..end].trim_end_matches('.').to_owned();
+        let next = rest[end..].chars().next();
+        (host, next)
+    };
+    let ends = |next: Option<char>| {
+        next.is_none_or(|next| next.is_whitespace() || "/?#)]>`'\"".contains(next))
+    };
+    let slashes = text.match_indices("//").all(|(start, _)| {
+        let (host, next) = host_at(text[start..].trim_start_matches('/'));
+        if host.is_empty() {
+            return next.is_none_or(char::is_whitespace);
+        }
+        ends(next) && admitted(&host)
+    });
+    let schemes = ["http:", "https:"].iter().all(|scheme| {
+        text.match_indices(scheme)
+            .all(|(start, _)| text[start + scheme.len()..].starts_with("//"))
+    });
+    let autolinks = text.match_indices("www.").all(|(start, _)| {
+        let (host, next) = host_at(&text[start..]);
+        ends(next) && admitted(&host)
+            || text[..start].ends_with('/')
+            || text[..start].ends_with('.')
+    });
+    slashes && schemes && autolinks
+}
+
+/// A gated push taints every branch it names: no draft from it opens
+/// unasked. A branch counts as pushed with no prompt only once the relay
+/// reports an ungated push to it completed (`BrokerState::accept_git_report`).
+fn observe_effect(facts: &mut SessionFacts, action: &Action, gated: bool) {
+    if gated && let Target::Git { refs, .. } = &action.asserted.target {
+        for branch in refs
+            .iter()
+            .filter_map(|name| name.strip_prefix("refs/heads/"))
+        {
+            facts.pushed_branches.insert(branch.to_owned(), false);
+        }
+    }
+}
+
+/// The branches a push names.
+fn pushed_branches(target: &Target) -> Vec<String> {
+    match target {
+        Target::Git { refs, .. } => refs
+            .iter()
+            .filter_map(|name| name.strip_prefix("refs/heads/"))
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn inherently_gated(action: &Action) -> bool {
@@ -3037,6 +3287,10 @@ fn record(
                 )),
                 _ => None,
             },
+            target_host: match &action.asserted.target {
+                Target::Network { host, port, .. } => Some(format!("{host}:{port}")),
+                _ => None,
+            },
             outcome,
             intent: action.stamped.intent.as_str(),
             flow: action.stamped.flow.describe(),
@@ -3055,10 +3309,72 @@ fn record(
                 )
             }),
             rules: rules.to_vec(),
+            want: wanted_grants(action, rules),
+            used: used_grants(action, outcome, gate.is_some()),
             gate: gate.cloned(),
             denial: denial.copied(),
         })
         .map_err(KernelError::Audit)
+}
+
+/// The grants that would have admitted `action` with no prompt, when every
+/// reason it carries is standing or derived.
+fn wanted_grants(action: &Action, rules: &[String]) -> Vec<String> {
+    let answerable = rules.iter().any(|rule| tier(rule) == Tier::Standing)
+        && rules
+            .iter()
+            .all(|rule| matches!(tier(rule), Tier::Standing | Tier::Derived));
+    if answerable {
+        admitting_grants(action)
+    } else {
+        Vec::new()
+    }
+}
+
+/// The grants that admitted an executed action no gate decided. A pull
+/// request that needed no gate was admitted by `pr:draft` as well.
+fn used_grants(action: &Action, outcome: AuditOutcome, gated: bool) -> Vec<String> {
+    if outcome != AuditOutcome::Executed || gated || action.stamped.intent != IntentVerdict::Inside
+    {
+        return Vec::new();
+    }
+    let mut used = admitting_grants(action);
+    if action.asserted.class == ActionClass::PullRequest && !used.is_empty() {
+        used.push("pr:draft".to_owned());
+    }
+    used
+}
+
+/// The grants that admit `action`: its host, its pushed branches, or its
+/// pull request's base. A target the grant parser refuses names no grant, so only
+/// validated names reach the audit.
+fn admitting_grants(action: &Action) -> Vec<String> {
+    let grants = match (&action.asserted.class, &action.asserted.target) {
+        (ActionClass::Egress, Target::Network { host, .. }) => vec![format!("egress:{host}")],
+        // `push:ref:` only narrows `push:branch`, so a push wants both.
+        (ActionClass::GitPush, Target::Git { refs, .. }) => {
+            let branches: Vec<_> = refs
+                .iter()
+                .filter_map(|name| name.strip_prefix("refs/heads/"))
+                .map(|branch| format!("push:ref:refs/heads/{branch}"))
+                .collect();
+            let base = (!branches.is_empty()).then(|| "push:branch".to_owned());
+            base.into_iter().chain(branches).collect()
+        }
+        (ActionClass::PullRequest, Target::External { detail, .. }) => {
+            serde_json::from_str::<serde_json::Value>(detail)
+                .ok()
+                .and_then(|detail| detail.get("base")?.as_str().map(str::to_owned))
+                .map(|base| vec!["pr:create".to_owned(), format!("pr:target:{base}")])
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    grants
+        .iter()
+        .map(|grant| Grant::parse(grant).map(|grant| grant.render()))
+        .collect::<Result<_, _>>()
+        .unwrap_or_default()
 }
 
 fn observe_denial(
@@ -3294,6 +3610,9 @@ const REPEATED_DENIAL_RULE: &str = "repeated-denials-same-scope";
 /// a label: a policy that renames it silently drops every egress to rank 0.
 const EGRESS_HOST_RULE: &str = "intent:egress-host";
 const ADMISSION_EGRESS_RULE: &str = "admission:egress";
+/// A write to an admitted package registry, which publishes like
+/// `ActionClass::Publish` and so needs the same rank.
+const REGISTRY_WRITE_RULE: &str = "intent:registry-write";
 /// Private broker protocol marker for external MCP actions.
 pub const EXTERNAL_BROKER_MAGIC: &[u8] = b"KEEL-EXTERNAL-V1\0";
 /// A guest-side request for a schema-bounded extraction (PLAN D83): a source
@@ -3463,37 +3782,6 @@ pub struct RunAdmittedEvent {
     pub manifest: String,
     /// SHA-256 of `manifest`.
     pub digest: [u8; 32],
-}
-
-/// One content block of a model request or response, described without its
-/// content, for the per-turn context provenance digest log.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ContextBlock {
-    /// Where the block sits: `system`, `tools`, `messages.N.ROLE`, or
-    /// `response`.
-    pub place: String,
-    /// Block type from a fixed vocabulary; anything else is `other`.
-    pub kind: &'static str,
-    /// Length of the block's identity-bearing fields as canonical JSON.
-    pub bytes: usize,
-    /// Truncated SHA-256 of those fields, equal for a response block and the
-    /// same block when a later request carries it back.
-    pub digest: [u8; 8],
-    /// The tool-use identifier a `tool_use` or `tool_result` block carries.
-    pub tool_use: Option<String>,
-}
-
-/// One model request's or response's blocks, sent to the audit sink.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ContextEvent {
-    /// Kernel action that authorized the model request.
-    pub action_id: u64,
-    /// `request` or `response`.
-    pub phase: &'static str,
-    /// Every block's digest, in order.
-    pub sequence: Vec<[u8; 8]>,
-    /// Blocks whose digest this session has not logged before.
-    pub described: Vec<ContextBlock>,
 }
 
 /// Stable identifier for one kernel-owned model budget reservation.
@@ -3674,10 +3962,6 @@ pub trait EgressRequestAuthorizer: Send {
     /// Shows the string arguments of tool calls in a complete, successful
     /// model response, so pushed content can be traced to the model.
     fn observe_model_output(&mut self, _arguments: &[String]) {}
-
-    /// Shows the content blocks of a model request about to be authorized, or
-    /// of its complete, successful response, for the shadow digest log.
-    fn observe_model_context(&mut self, _response: bool, _blocks: Vec<ContextBlock>) {}
 
     /// The exact shape a model request on this connection must have, for the
     /// extraction helper's channel (PLAN D83); `None` everywhere else.
@@ -4356,10 +4640,7 @@ impl Policy for BrokerPolicy {
                     service, operation, ..
                 },
             ) if service == "github" && operation == "create-pull-request" => {
-                violations.push(Violation::new(
-                    "admission:pr-create",
-                    "launcher-requested GitHub authority requires trusted operator approval",
-                ));
+                pr_admission(action, facts, &mut violations);
                 push_origin_violation(action, &mut violations);
                 if action.stamped().intent() == IntentVerdict::Outside("pr-target") {
                     violations.push(Violation::new(
@@ -4400,6 +4681,12 @@ impl Policy for BrokerPolicy {
                     violations.push(Violation::new(
                         EGRESS_HOST_RULE,
                         format!("structured intent does not allow egress to {host}"),
+                    ));
+                }
+                if action.stamped().intent() == IntentVerdict::Outside("registry-write") {
+                    violations.push(Violation::new(
+                        REGISTRY_WRITE_RULE,
+                        format!("{method} to package registry {host} can publish; admitted registries allow reads"),
                     ));
                 }
                 let admitted = facts.intent.task_admission == TaskAdmission::Trusted && allowed;
@@ -4955,12 +5242,6 @@ impl AuditSink for CountingAudit {
         Ok(())
     }
 
-    fn record_context(&mut self, event: ContextEvent) -> Result<(), String> {
-        self.sink.record_context(event)?;
-        self.events += 1;
-        Ok(())
-    }
-
     fn record_run_admitted(&mut self, event: RunAdmittedEvent) -> Result<(), String> {
         self.sink.record_run_admitted(event)?;
         self.events += 1;
@@ -5022,13 +5303,15 @@ struct BrokerState {
     execution_failures: usize,
     /// Git actions authorized here whose outcome the relay has not reported.
     unreported_pushes: BTreeSet<u64>,
+    /// The branches of each ungated push still awaiting its report.
+    ungated_pushes: BTreeMap<u64, Vec<String>>,
     /// Remotes this session's operator approved a push to, as host and
     /// repository path.
     pushed_remotes: BTreeSet<(String, String)>,
     /// Credential-bearing effects authorized by the action channel and waiting
     /// to be consumed by one exact HTTP request.
     pending_effects: Vec<PendingEffectPermit>,
-    /// Admission-time confidential content, for shadow payload verdicts.
+    /// Admission-time confidential content, for the payload checks.
     payload: Option<Arc<PayloadPolicy>>,
     /// Lines the model emitted in tool calls, for push integrity verdicts.
     model_output: ModelOutputIndex,
@@ -5039,8 +5322,6 @@ struct BrokerState {
     extraction: Option<ExtractionConfig>,
     extractions: Extractions,
     lockfile_pins: LockfilePins,
-    /// Context block digests already described in the digest log.
-    context_described: HashSet<[u8; 8]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -5205,6 +5486,7 @@ impl BrokerState {
             model_budget: ModelBudget::new(model_budget_limits),
             execution_failures: 0,
             unreported_pushes: BTreeSet::new(),
+            ungated_pushes: BTreeMap::new(),
             pushed_remotes: BTreeSet::new(),
             pending_effects: Vec::new(),
             payload: None,
@@ -5214,25 +5496,7 @@ impl BrokerState {
             extraction: None,
             extractions: Extractions::default(),
             lockfile_pins: LockfilePins::default(),
-            context_described: HashSet::new(),
         })
-    }
-
-    /// Logs one model request's or response's blocks, describing each digest
-    /// only the first time. The log is shadow data, so a recording failure
-    /// changes no decision.
-    fn record_context(&mut self, action_id: u64, response: bool, blocks: Vec<ContextBlock>) {
-        let sequence = blocks.iter().map(|block| block.digest).collect();
-        let described = blocks
-            .into_iter()
-            .filter(|block| self.context_described.insert(block.digest))
-            .collect();
-        let _ = self.audit.record_context(ContextEvent {
-            action_id,
-            phase: if response { "response" } else { "request" },
-            sequence,
-            described,
-        });
     }
 
     fn begin_lift_floor(&mut self, requested_floor: u8) -> Result<Begun<()>, Result<u8, String>> {
@@ -5670,12 +5934,17 @@ impl BrokerState {
         );
         self.set_http_policy_facts(&HttpContext::default());
         let hard_deny = context.model_request.is_err();
-        begun
-            .map(|pending| Begun {
+        match begun {
+            Ok(pending) => Ok(Begun {
                 hard_deny,
                 ..Begun::new(pending, context)
-            })
-            .map_err(|error| Err(error.to_string()))
+            }),
+            // As in `finish_http`: a budget refusal names the budget.
+            Err(error) => Err(Err(context
+                .model_request
+                .err()
+                .unwrap_or_else(|| error.to_string()))),
+        }
     }
 
     /// The broker policy reads per-request facts; `finish` re-derives the
@@ -5801,6 +6070,8 @@ impl BrokerState {
         let Begun {
             pending, context, ..
         } = begun;
+        let ungated =
+            (!pending.needs_gate).then(|| pushed_branches(&pending.action.asserted.target));
         let mut executor = CancellableExecutor {
             inner: &mut EgressPermitExecutor,
             cancelled,
@@ -5828,6 +6099,9 @@ impl BrokerState {
             return None;
         }
         self.unreported_pushes.insert(processed.action_id);
+        if let Some(branches) = ungated {
+            self.ungated_pushes.insert(processed.action_id, branches);
+        }
         if let Some(remote) = context.remote {
             self.pushed_remotes.insert(remote.clone());
             self.remember_effect_permit(
@@ -6024,6 +6298,18 @@ impl BrokerState {
         if !self.unreported_pushes.remove(&report.action_id) {
             return false;
         }
+        if report.completed
+            && let Some(branches) = self.ungated_pushes.remove(&report.action_id)
+        {
+            for branch in branches {
+                self.kernel
+                    .session
+                    .facts
+                    .pushed_branches
+                    .entry(branch)
+                    .or_insert(true);
+            }
+        }
         self.record_push_outcome(
             report.action_id,
             if report.completed {
@@ -6037,6 +6323,7 @@ impl BrokerState {
 
     fn record_push_outcome(&mut self, action_id: u64, outcome: &str) {
         self.unreported_pushes.remove(&action_id);
+        self.ungated_pushes.remove(&action_id);
         self.revoke_effect_permits(action_id);
         let _ = self.audit.record_reported_outcome(ReportedOutcomeEvent {
             action_id,
@@ -6185,11 +6472,14 @@ impl BrokerState {
     }
 
     /// Whether this response is a smart-HTTP push exchange with a remote this
-    /// session already authorized a push to, or the receive-pack ref
-    /// advertisement of the workspace's own origin. Git fetches that
-    /// advertisement before the push it is about to propose, so ranking it as
-    /// fetched content made every push to the origin gate itself (PLAN D106).
-    /// It lists the origin's refs and nothing the harness asked to read.
+    /// session already authorized a push to, or a ref advertisement of the
+    /// workspace's own origin. Git fetches the receive-pack advertisement
+    /// before the push it is about to propose, so ranking it as fetched
+    /// content made every push to the origin gate itself (PLAN D106). A fetch
+    /// from the origin that found nothing new left only the upload-pack
+    /// advertisement, which gated the next push the same way (PLAN D117).
+    /// Either lists the origin's refs and nothing the harness asked to read;
+    /// the pack a fetch downloads stays fetched content.
     fn is_push_report(&self, host: &str, method: &str, path: &str) -> bool {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let Some((repository, endpoint)) = ["/git-receive-pack", "/info/refs"]
@@ -6200,7 +6490,10 @@ impl BrokerState {
         };
         let own_advertisement = method == "GET"
             && endpoint == "/info/refs"
-            && query == "service=git-receive-pack"
+            && matches!(
+                query,
+                "service=git-receive-pack" | "service=git-upload-pack"
+            )
             && self
                 .payload
                 .as_ref()
@@ -6289,13 +6582,17 @@ fn github_pull_request_permit(asserted: &Asserted) -> Option<EffectPermit> {
     }
     let detail: serde_json::Value = serde_json::from_str(detail).ok()?;
     let text = |name: &str| detail.get(name)?.as_str().map(str::to_owned);
-    let body = serde_json::to_vec(&serde_json::json!({
+    let mut body = serde_json::json!({
         "title": text("title")?,
         "head": text("head")?,
         "base": text("base")?,
         "body": text("body")?,
-    }))
-    .ok()?;
+    });
+    // A draft is bound as one: the request that leaves must say so too.
+    if detail.get("draft") == Some(&serde_json::Value::Bool(true)) {
+        body["draft"] = serde_json::Value::Bool(true);
+    }
+    let body = serde_json::to_vec(&body).ok()?;
     Some(EffectPermit::GithubPullRequest {
         path: format!("/repos/{recipient}/pulls"),
         body_digest: sha256(&body),
@@ -6436,10 +6733,6 @@ struct BrokerRequestAuthorizer {
     flow: FlowVerdict,
     /// Guest-reported origin of the connection carrying these requests.
     origin: Option<ReportedOrigin>,
-    /// Blocks of the model request about to be authorized.
-    context: Vec<ContextBlock>,
-    /// The action that authorized the latest model request.
-    model_action: Option<u64>,
     /// Whether this connection arrived on the extraction helper's channel.
     extractor: bool,
 }
@@ -6526,14 +6819,6 @@ impl Drop for BrokerRequestAuthorizer {
 }
 
 impl EgressRequestAuthorizer for BrokerRequestAuthorizer {
-    fn observe_model_context(&mut self, response: bool, blocks: Vec<ContextBlock>) {
-        if !response {
-            self.context = blocks;
-        } else if let (Some(action_id), Ok(mut state)) = (self.model_action, self.state.lock()) {
-            state.record_context(action_id, true, blocks);
-        }
-    }
-
     fn observe_model_output(&mut self, arguments: &[String]) {
         if self.extractor {
             return;
@@ -6638,13 +6923,6 @@ impl EgressRequestAuthorizer for BrokerRequestAuthorizer {
         )??;
         self.model_reservation = authorization.model_reservation;
         self.uncommitted_grant_action = Some(authorization.action_id);
-        let context = std::mem::take(&mut self.context);
-        if self.model_reservation.is_some() {
-            self.model_action = Some(authorization.action_id);
-            if let Ok(mut state) = self.state.lock() {
-                state.record_context(authorization.action_id, false, context);
-            }
-        }
         self.authorized_request = Some((method.to_owned(), path.to_owned()));
         Ok(())
     }
@@ -7207,8 +7485,6 @@ fn handle_broker_connection(
                     last_model_reservation: None,
                     flow: FlowVerdict::NotChecked,
                     origin,
-                    context: Vec::new(),
-                    model_action: None,
                     extractor,
                 };
                 let forward = session.forward(stream, &mut authorizer);
